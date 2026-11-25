@@ -1,5 +1,6 @@
 import SwiftUI
 
+#if !os(tvOS) // tvOS has no text editing, popovers or button toggles, its cards are read only
 /// Performs the formatting commands on a card being edited, and shows the style of its selection, for a `CardFormatBar`,
 /// a toolbar or menus. With a selection a command styles it, with none it styles the text typed next
 @MainActor @Observable public final class CardFormatting {
@@ -122,3 +123,4 @@ public struct CardFormatBar: View {
             .help(Text(title))
     }
 }
+#endif
