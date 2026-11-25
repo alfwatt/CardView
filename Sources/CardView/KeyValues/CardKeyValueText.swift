@@ -116,7 +116,8 @@ public extension CardTextView {
     /// style the key/value lines in the
     /// @param range provided after they've been edited or pasted: in the
     /// @param paragraph style provided or the card's top style, keys strong, values plain text and links if they're URLs,
-    /// e.g. `lit:abf06135`. Only the attributes change, never the characters, read-only lines are left as they are
+    /// e.g. `lit:abf06135`. Only the attributes change, never the characters, and only on lines that aren't styled that
+    /// way already; read-only lines are left as they are
     func styleKeyValueLines(in range: NSRange, paragraph: NSParagraphStyle? = nil) {
         let storage = storage
         let text = storage.string as NSString
@@ -125,11 +126,17 @@ public extension CardTextView {
         storage.beginEditing()
         text.enumerateSubstrings(in: range, options: .byParagraphs) { _, paragraph, enclosing, _ in
             guard enclosing.length > 0, storage.attribute(.cardReadOnly, at: enclosing.location, effectiveRange: nil) == nil else { return }
-            storage.setAttributes(valueAttributes, range: enclosing)
-            guard paragraph.length > 0, let line = CardKeyValueText.line(in: text, paragraph: paragraph) else { return }
-            storage.setAttributes(keyAttributes, range: line.keyRange)
-            if let url = CardLinkFormatter.url(line.value) {
-                storage.addAttribute(.link, value: url, range: line.valueRange)
+            // the line as it should be styled, set only if it isn't, so a line that's already right isn't laid out again
+            let styled = NSMutableAttributedString(string: text.substring(with: enclosing), attributes: valueAttributes)
+            if paragraph.length > 0, let line = CardKeyValueText.line(in: text, paragraph: paragraph) {
+                styled.setAttributes(keyAttributes, range: NSRange(location: line.keyRange.location - enclosing.location, length: line.keyRange.length))
+                if let url = CardLinkFormatter.url(line.value) {
+                    styled.addAttribute(.link, value: url, range: NSRange(location: line.valueRange.location - enclosing.location, length: line.valueRange.length))
+                }
+            }
+            guard !storage.attributedSubstring(from: enclosing).isEqual(to: styled) else { return }
+            styled.enumerateAttributes(in: NSRange(location: 0, length: styled.length)) { attributes, run, _ in
+                storage.setAttributes(attributes, range: NSRange(location: enclosing.location + run.location, length: run.length))
             }
         }
         storage.endEditing()
