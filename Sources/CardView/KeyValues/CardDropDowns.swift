@@ -34,6 +34,8 @@ public final class CardDropDowns {
             case after
             /// before `location`, e.g. the start of a value, after it instead when there's no room before it
             case before
+            /// at `x` in the text container, on the line of `location`, e.g. in the column of the other drop-downs on an empty line
+            case column(CGFloat)
         }
 
         public let location: Int
@@ -148,7 +150,11 @@ public final class CardDropDowns {
             }
             guard !rect.isNull else { continue }
             let before = rect.minX - Self.spacing - Self.size.width
-            let x = item.placement == .before && before >= 0 ? before : rect.maxX + Self.spacing // no room before, e.g. a value under its key
+            let x = switch item.placement {
+            case .after: rect.maxX + Self.spacing
+            case .before: before >= 0 ? before : rect.maxX + Self.spacing // no room before, e.g. a value under its key
+            case .column(let x): x
+            }
             button.frame = CGRect(x: (origin.x + x).rounded(), y: (origin.y + rect.midY - Self.size.height / 2).rounded(),
                                   width: Self.size.width, height: Self.size.height)
         }
