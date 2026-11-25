@@ -40,6 +40,8 @@ public final class CardDropDowns {
         public let placement: Placement
         public let choices: [CardChoice]
         public let current: String
+        /// the choices that are checked, e.g. each item of a list, or just `current` if nil
+        public let selected: Set<String>?
         /// the actions after the choices
         public let actions: [Action]
         /// the name of the button's SF Symbol, e.g. a dot to mark a value that's changed
@@ -54,7 +56,7 @@ public final class CardDropDowns {
 
         public init(location: Int, placement: Placement = .after, choices: [CardChoice], current: String,
                     actions: [Action] = [], symbol: String = "chevron.down.circle", tint: ILColor? = nil,
-                    primary: (@MainActor () -> Void)? = nil, help: String? = nil,
+                    primary: (@MainActor () -> Void)? = nil, help: String? = nil, selected: Set<String>? = nil,
                     choose: @escaping @MainActor (String) -> Void) {
             self.location = location
             self.placement = placement
@@ -65,7 +67,13 @@ public final class CardDropDowns {
             self.tint = tint
             self.primary = primary
             self.help = help
+            self.selected = selected
             self.choose = choose
+        }
+
+        /// whether the choice of `value` is checked
+        public func isSelected(_ value: String) -> Bool {
+            selected?.contains(value) ?? (value == current)
         }
     }
 
@@ -195,9 +203,12 @@ public final class CardDropDowns {
         title.image = image
         popUp.menu?.addItem(title)
         for choice in item.choices {
-            let menuItem = NSMenuItem(title: choice.label.isEmpty ? choice.value : choice.label, action: nil, keyEquivalent: "")
+            let title = choice.label.isEmpty ? choice.value : choice.label
+            let menuItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            // as plain text: a menu draws a title's ↑ and ↓ as the arrow keys' solid triangles
+            menuItem.attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
             menuItem.representedObject = choice.value
-            menuItem.state = choice.value == item.current ? .on : .off
+            menuItem.state = item.isSelected(choice.value) ? .on : .off
             popUp.menu?.addItem(menuItem)
         }
         if !item.choices.isEmpty && !item.actions.isEmpty {
@@ -226,7 +237,7 @@ public final class CardDropDowns {
         button.tintColor = item.tint
         button.accessibilityLabel = item.help
         let choices = UIMenu(options: .displayInline, children: item.choices.map { choice in
-            UIAction(title: choice.label.isEmpty ? choice.value : choice.label, state: choice.value == item.current ? .on : .off) { _ in
+            UIAction(title: choice.label.isEmpty ? choice.value : choice.label, state: item.isSelected(choice.value) ? .on : .off) { _ in
                 choose(choice.value)
             }
         })
