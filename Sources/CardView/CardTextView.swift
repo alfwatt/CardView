@@ -959,9 +959,30 @@ open class CardTextView: ILTextView {
         }
     }
 
+    /// @returns true if the
+    /// @param index provided is on a line that's only attachments, e.g. a rule or a toolbar, which a click or tap
+    /// leaves the selection and insertion point as they are on
+    public func isAttachmentLine(at index: Int) -> Bool {
+        Self.isAttachmentLine(storage.string as NSString, at: index)
+    }
+
+    /// @returns true if the
+    /// @param index provided in the
+    /// @param string is on a line of only attachment characters, without its newline
+    static func isAttachmentLine(_ string: NSString, at index: Int) -> Bool {
+        guard string.length > 0 else { return false }
+        var start = 0, contentsEnd = 0
+        string.getParagraphStart(&start, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: min(index, string.length - 1), length: 0))
+        guard contentsEnd > start else { return false }
+        return string.substring(with: NSRange(location: start, length: contentsEnd - start)).unicodeScalars.allSatisfy { $0 == "\u{FFFC}" } // NSTextAttachment.character
+    }
+
 #if canImport(AppKit)
     open override func mouseDown(with event: NSEvent) {
         let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+        if isAttachmentLine(at: index) {
+            return // a rule or a toolbar, the selection stays where it is
+        }
         if let action = action(at: index) {
             action()
         }
@@ -988,6 +1009,11 @@ open class CardTextView: ILTextView {
 
     open override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === actionTap else {
+            // the text view's own taps don't move the selection to a rule or a toolbar
+            if gestureRecognizer is UITapGestureRecognizer, let index = characterIndex(at: gestureRecognizer.location(in: self)),
+               isAttachmentLine(at: index) {
+                return false
+            }
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         guard let index = characterIndex(at: gestureRecognizer.location(in: self)) else { return false }
