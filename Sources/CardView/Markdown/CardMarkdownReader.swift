@@ -341,9 +341,12 @@ struct CardMarkdownReader {
         var quoted = false
         var tableAlignments: [CardTableAlignment]?
         var header = false
+        var rule = false
 
         for component in components {
             switch component.kind {
+            case .thematicBreak:
+                rule = true
             case .header(let level):
                 block.block = .heading(level)
             case .codeBlock(let language):
@@ -401,6 +404,9 @@ struct CardMarkdownReader {
             let quote = CardMarkdown.attributes(for: .quote, fontSize: fontSize, paragraph: paragraph, width: width)
             attributes[.paragraphStyle] = quote[.paragraphStyle]
             attributes[.foregroundColor] = quote[.foregroundColor]
+        }
+        if rule, let style = attributes[.paragraphStyle] as? NSParagraphStyle { // the rule's line and the newline after it
+            attributes[.paragraphStyle] = CardRuleAttachment.paragraphStyle(style, fontSize: fontSize)
         }
         block.attributes = attributes
         return block

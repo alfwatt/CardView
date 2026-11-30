@@ -829,6 +829,40 @@ struct FormatterTests {
         #expect(card.markdown == "# Title\n\n- one\n- two\n\nbody\n\n1. first\n\n> quoted")
     }
 
+    /// typing after a list item's marker, with more text after it, isn't taken for the marker and replaced with it
+    @Test func bulletBeforeText() throws {
+        let card = editingCard()
+        type("\nafter", into: card)
+        card.selection = NSRange(location: 0, length: 0) // on the empty line before the text
+        type("- one", into: card)
+        type("x", into: card)
+        #expect(card.markdown == "- onex\n\nafter")
+        let word = (card.storage.string as NSString).range(of: "onex")
+        try #require(word.location != NSNotFound)
+        card.selection = NSRange(location: word.location, length: 0) // right after the marker
+        type("w", into: card)
+        #expect(card.markdown == "- wonex\n\nafter")
+    }
+
+    /// what's typed in the empty paragraph after a rule doesn't take the rule's short line
+    @Test func textAfterARule() {
+        let card = editingCard()
+        type("above\n---\nbelow", into: card)
+        #expect(card.markdown == "above\n\n---\n\nbelow")
+        let rule = card.storage.attribute(.paragraphStyle, at: 6, effectiveRange: nil) as? NSParagraphStyle
+        let below = card.storage.attribute(.paragraphStyle, at: card.storage.length - 1, effectiveRange: nil) as? NSParagraphStyle
+        #expect(rule?.maximumLineHeight == 7)
+        #expect(below?.maximumLineHeight == 0)
+
+        let inserted = makeCard()
+        inserted.isEditable = true
+        inserted.markdown = "above"
+        inserted.selection = NSRange(location: 5, length: 0)
+        inserted.insertRule()
+        type("below", into: inserted)
+        #expect((inserted.storage.attribute(.paragraphStyle, at: inserted.storage.length - 1, effectiveRange: nil) as? NSParagraphStyle)?.maximumLineHeight == 0)
+    }
+
     @Test func ruleAndCode() {
         let card = editingCard()
         type("above\n---\n```swift\nlet a = 1\n```\nbelow", into: card)
@@ -856,6 +890,51 @@ struct FormatterTests {
         let rule = CardRuleAttachment(width: 2)
         let size = rule.size(of: rule.makeView(), lineWidth: 300, font: nil)
         #expect(size == CGSize(width: 300, height: 4))
+    }
+
+    /// a rule's line is shorter than the text's, close under the text above it, with 2 points more room below it
+    @Test func ruleParagraphStyle() throws {
+        let read = try CardMarkdown.attributedString(from: "Above\n\n---\n\nBelow", fontSize: 12)
+        let text = try #require(read.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        let rule = try #require(read.attribute(.paragraphStyle, at: 6, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(read.attribute(.attachment, at: 6, effectiveRange: nil) is CardRuleAttachment)
+        #expect(text.maximumLineHeight == 0)
+        #expect(rule.maximumLineHeight == 7) // 12 × 0.6, rounded
+        #expect(rule.paragraphSpacing == text.paragraphSpacing + 2)
+        #expect(read.attribute(.paragraphStyle, at: 7, effectiveRange: nil) as? NSParagraphStyle == rule) // and the newline ending it
+
+        let card = makeCard()
+        card.append("Above")
+        card.appendRule()
+        card.append("\nBelow")
+        let appended = try #require(card.storage.attribute(.paragraphStyle, at: 6, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(appended.maximumLineHeight == 7)
+        #expect(appended.paragraphSpacing == card.topStyle.paragraphSpacing + 2)
+        #expect((card.storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.maximumLineHeight == 0)
+    }
+
+    /// the rule is drawn inside its short line, not clipped by it
+    @Test func ruleFitsItsLine() throws {
+        let card = makeCard()
+        card.append("Above")
+        card.appendRule()
+        card.append("\nBelow")
+        let manager = try #require(card.textLayoutManager)
+        manager.ensureLayout(for: manager.documentRange)
+        var lines: [CGRect] = []
+        var ruleFrame: CGRect?
+        manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { fragment in
+            lines.append(fragment.textLineFragments.first?.typographicBounds ?? .null)
+            if let provider = fragment.textAttachmentViewProviders.first {
+                ruleFrame = fragment.frameForTextAttachment(at: provider.location)
+            }
+            return true
+        }
+        try #require(lines.count == 3)
+        let rule = try #require(ruleFrame)
+        #expect(lines[1].height < lines[0].height) // shorter than the text's
+        #expect(lines[1].height <= 7)
+        #expect(rule.minY >= lines[1].minY && rule.maxY <= lines[1].maxY)
     }
 
     @Test func imageScales() {
@@ -1242,6 +1321,48 @@ struct FormatterTests {
         #expect(chosen == ["a"])
         (popUp as? CardDropDownButton)?.primary?()
         #expect(performed == ["find", "primary"])
+    }
+
+    /// a marked drop-down keeps its symbol and tint, and draws its mark behind them
+    @Test func dropDownMark() throws {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 432, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .aqua)
+        let card = makeCard()
+        window.contentView = card
+        card.appendKeyValueLine("type", value: "a", labels: labels)
+        card.appendKeyValueLine("other", value: "b", labels: labels)
+        let choices = [CardChoice(value: "a"), CardChoice(value: "b")]
+        let marked = CardDropDowns.Item(location: 7, choices: choices, current: "a", tint: .blue, mark: .red) { _ in }
+        #expect(marked.symbol == "chevron.down.circle")
+        #expect(marked.tint == .blue && marked.mark == .red)
+        #expect(CardDropDowns.Item(location: 7, choices: choices, current: "a") { _ in }.mark == nil)
+
+        let dropDowns = CardDropDowns()
+        dropDowns.update(card, items: [marked, CardDropDowns.Item(location: 16, choices: choices, current: "b") { _ in }])
+        let images = try dropDowns.buttons.map { try #require(($0 as? NSPopUpButton)?.itemArray.first?.image) }
+        #expect(images[1].isTemplate) // unmarked, as it was
+
+        /// the counts of the image's pixels which are mostly red, the mark, and mostly blue, the tinted symbol
+        func inks(_ image: NSImage) throws -> (red: Int, blue: Int) {
+            let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 30, pixelsHigh: 30, bitsPerSample: 8, samplesPerPixel: 4,
+                                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            image.draw(in: CGRect(x: 0, y: 0, width: 30, height: 30))
+            NSGraphicsContext.restoreGraphicsState()
+            var red = 0, blue = 0
+            for y in 0..<30 {
+                for x in 0..<30 {
+                    guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.5 else { continue }
+                    if color.redComponent > 0.8, color.blueComponent < 0.3 { red += 1 }
+                    if color.blueComponent > 0.8, color.redComponent < 0.3 { blue += 1 }
+                }
+            }
+            return (red, blue)
+        }
+        let ink = try inks(images[0])
+        #expect(ink.red > 100) // the dot behind
+        #expect(ink.blue > 20) // the chevron and its circle over it
     }
 
     @Test func dropDownsBeforeValues() {

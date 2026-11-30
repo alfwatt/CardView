@@ -135,7 +135,7 @@ extension CardTextView {
             }
             if matches(Self.ruleLine, line) != nil {
                 let rule = NSMutableAttributedString()
-                rule.appendAttachment(CardRuleAttachment(), fontSize: fontSize, paragraph: topStyle)
+                rule.appendAttachment(CardRuleAttachment(), fontSize: fontSize, paragraph: CardRuleAttachment.paragraphStyle(topStyle, fontSize: fontSize))
                 let selected = selection
                 edit(previous.text) { storage in
                     storage.replaceCharacters(in: previous.text, with: rule)

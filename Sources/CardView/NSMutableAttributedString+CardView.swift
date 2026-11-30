@@ -116,12 +116,14 @@ public extension NSMutableAttributedString {
 
     /// append a rule across the card in the
     /// @param color provided, the pale text color by default, at the
-    /// @param width provided. Each rule is its own paragraph, the next line follows right below it, without a blank line
+    /// @param width provided. Each rule is its own paragraph, the next line follows right below it, without a blank line,
+    /// on a line shorter than the text's, close under the text above it
     @discardableResult
     @objc(appendRuleWithColor:width:fontSize:paragraph:)
     func appendRule(color: ILColor? = nil, width: CGFloat = 1, fontSize: CGFloat, paragraph: NSParagraphStyle) -> NSAttributedString {
         appendNewline(fontSize: fontSize, paragraph: paragraph)
-        return appendAttachment(CardRuleAttachment(color: color, width: width), fontSize: fontSize, paragraph: paragraph)
+        return appendAttachment(CardRuleAttachment(color: color, width: width), fontSize: fontSize,
+                                paragraph: CardRuleAttachment.paragraphStyle(paragraph, fontSize: fontSize))
     }
 
     /// append a section's

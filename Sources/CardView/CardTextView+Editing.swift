@@ -261,7 +261,7 @@ public extension CardTextView {
         if range.location > 0, string.character(at: range.location - 1) != 0x0A {
             rule.append(NSAttributedString(string: "\n", attributes: attributes))
         }
-        rule.appendAttachment(CardRuleAttachment(), fontSize: fontSize, paragraph: topStyle)
+        rule.appendAttachment(CardRuleAttachment(), fontSize: fontSize, paragraph: CardRuleAttachment.paragraphStyle(topStyle, fontSize: fontSize))
         rule.append(NSAttributedString(string: "\n", attributes: attributes))
         replace(range, with: rule)
     }
@@ -341,6 +341,38 @@ extension CardTextView {
         if paragraph.location == location, paragraph.length <= 1 {
             storage.setAttributes(attributes, range: paragraph)
         }
+    }
+
+    /// the attributes of what's typed next, without those only the character before the insertion point should have
+    open override var typingAttributes: [NSAttributedString.Key: Any] {
+        get { typing(super.typingAttributes) }
+        set { super.typingAttributes = typing(newValue) }
+    }
+
+    /// @returns the
+    /// @param attributes the text view takes from the character before the insertion point, for what's typed next:
+    /// never a list item's marker, its tab is right before the item's text and `normalizeBlocks()` would replace the typing
+    /// with the marker, nor a rule's short line, in the empty paragraph after it
+    private func typing(_ attributes: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+        var typing = attributes
+        typing[.cardListMarker] = nil
+        if let style = typing[.paragraphStyle] as? NSParagraphStyle, style.maximumLineHeight > 0,
+           let rule = ruleStyle(before: selection.location), rule.isEqual(style) {
+            typing[.paragraphStyle] = CardRuleAttachment.textStyle(style)
+        }
+        return typing
+    }
+
+    /// @returns the paragraph style of the rule in the paragraph before the empty one at the
+    /// @param location provided, if it's after a rule
+    private func ruleStyle(before location: Int) -> NSParagraphStyle? {
+        let text: NSTextStorage? = textStorage // not made yet while the view is
+        guard let text, location > 0, location <= text.length else { return nil }
+        let string = text.string as NSString
+        guard string.character(at: location - 1) == 0x0A, location == string.length || string.character(at: location) == 0x0A else { return nil }
+        let rule = string.paragraphRange(for: NSRange(location: location - 1, length: 0))
+        guard text.attribute(.attachment, at: rule.location, effectiveRange: nil) is CardRuleAttachment else { return nil }
+        return text.attribute(.paragraphStyle, at: rule.location, effectiveRange: nil) as? NSParagraphStyle
     }
 
 #if canImport(AppKit)

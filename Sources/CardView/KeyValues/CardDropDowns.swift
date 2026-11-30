@@ -46,10 +46,13 @@ public final class CardDropDowns {
         public let selected: Set<String>?
         /// the actions after the choices
         public let actions: [Action]
-        /// the name of the button's SF Symbol, e.g. a dot to mark a value that's changed
+        /// the name of the button's SF Symbol, e.g. a chevron, a checkbox or a number
         public let symbol: String
         /// the button's color, or the control's own
         public let tint: ILColor?
+        /// the color of a dot drawn behind the button's symbol, which keeps its own symbol and tint, e.g. to mark a value
+        /// that's changed, or nil for none. The dot is the size of the symbol, so its color should be one the symbol shows over
+        public let mark: ILColor?
         /// what a click does, e.g. open a link, leaving the menu to a right click or a long press, or nil to show the menu
         public let primary: (@MainActor () -> Void)?
         /// the button's tooltip
@@ -57,7 +60,7 @@ public final class CardDropDowns {
         public let choose: @MainActor (String) -> Void
 
         public init(location: Int, placement: Placement = .after, choices: [CardChoice], current: String,
-                    actions: [Action] = [], symbol: String = "chevron.down.circle", tint: ILColor? = nil,
+                    actions: [Action] = [], symbol: String = "chevron.down.circle", tint: ILColor? = nil, mark: ILColor? = nil,
                     primary: (@MainActor () -> Void)? = nil, help: String? = nil, selected: Set<String>? = nil,
                     choose: @escaping @MainActor (String) -> Void) {
             self.location = location
@@ -67,6 +70,7 @@ public final class CardDropDowns {
             self.actions = actions
             self.symbol = symbol
             self.tint = tint
+            self.mark = mark
             self.primary = primary
             self.help = help
             self.selected = selected
@@ -206,6 +210,9 @@ public final class CardDropDowns {
         if let tint = item.tint {
             image = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [tint]))
         }
+        if let mark = item.mark, let symbol = image {
+            image = Self.marked(symbol, mark: mark)
+        }
         title.image = image
         popUp.menu?.addItem(title)
         for choice in item.choices {
@@ -227,20 +234,40 @@ public final class CardDropDowns {
             popUp.menu?.addItem(menuItem)
         }
     }
+
+    /// @returns the
+    /// @param symbol drawn over a dot in the
+    /// @param mark color, the size of the symbol. A pop up tints only a template image, which has one color, so a template symbol
+    /// is drawn in the control's text color, as the pop up draws it. It's drawn when it's shown, so its colors follow light and dark mode
+    static func marked(_ symbol: NSImage, mark: ILColor) -> NSImage {
+        let colored = symbol.isTemplate
+            ? symbol.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.controlTextColor])) ?? symbol
+            : symbol
+        let image = NSImage(size: symbol.size, flipped: false) { rect in
+            let side = min(rect.width, rect.height)
+            mark.setFill()
+            NSBezierPath(ovalIn: CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side)).fill()
+            colored.draw(in: rect)
+            return true
+        }
+        image.accessibilityDescription = symbol.accessibilityDescription
+        return image
+    }
 #elseif !os(tvOS)
     private static let primaryIdentifier = UIAction.Identifier("CardDropDowns.primary")
 
     private func makeButton(_ index: Int) -> ILView {
-        let button = UIButton(type: .system)
+        let button = CardDropDownButton(type: .system)
         button.frame.size = Self.size
         return button
     }
 
     private func setMenu(of button: ILView, to item: Item) {
-        guard let button = button as? UIButton else { return }
+        guard let button = button as? CardDropDownButton else { return }
         let choose = item.choose
         button.setImage(UIImage(systemName: item.symbol), for: .normal)
         button.tintColor = item.tint
+        button.mark = item.mark
         button.accessibilityLabel = item.help
         let choices = UIMenu(options: .displayInline, children: item.choices.map { choice in
             UIAction(title: choice.label.isEmpty ? choice.value : choice.label, state: item.isSelected(choice.value) ? .on : .off) { _ in
@@ -278,6 +305,37 @@ final class CardDropDownButton: NSPopUpButton {
 
     override func rightMouseDown(with event: NSEvent) {
         super.mouseDown(with: event) // the menu
+    }
+}
+#elseif !os(tvOS)
+/// a drop-down's button, with a dot behind its symbol in the color of its `mark`, if it has one
+final class CardDropDownButton: UIButton {
+    /// a view, so its dynamic color follows light and dark mode
+    private let markView: UIView = {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.isHidden = true
+        return view
+    }()
+
+    var mark: UIColor? {
+        didSet {
+            markView.backgroundColor = mark
+            markView.isHidden = mark == nil
+            setNeedsLayout()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard mark != nil, let symbol = imageView?.frame, !symbol.isEmpty else { return }
+        if markView.superview !== self {
+            addSubview(markView)
+        }
+        sendSubviewToBack(markView) // behind the symbol, which the button adds when it's first laid out
+        let side = min(symbol.width, symbol.height)
+        markView.frame = CGRect(x: symbol.midX - side / 2, y: symbol.midY - side / 2, width: side, height: side)
+        markView.layer.cornerRadius = side / 2
     }
 }
 #endif
