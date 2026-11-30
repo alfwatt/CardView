@@ -34,6 +34,18 @@ open class CardAttachment: NSTextAttachment, @unchecked Sendable {
         CardAttachment.fit(view.cardFittingSize, in: lineWidth)
     }
 
+    /// the bounds of the attachment's
+    /// @param view in a line of the
+    /// @param lineWidth provided, at the
+    /// @param font of the text around it, in a line of the
+    /// @param lineHeight provided, with its baseline the
+    /// @param baseline provided down from its top. The origin is the offset of the view's bottom from the baseline, as TextKit has it.
+    /// The default is its `size(of:lineWidth:font:)` at its `baselineOffset(for:font:)`, an attachment which fills its line overrides it
+    @MainActor open func bounds(of view: ILView, lineWidth: CGFloat, font: ILFont?, lineHeight: CGFloat, baseline: CGFloat) -> CGRect {
+        let size = size(of: view, lineWidth: lineWidth, font: font)
+        return CGRect(x: 0, y: baselineOffset(for: size, font: font), width: size.width, height: size.height)
+    }
+
     /// the attachment's offset from the baseline, small attachments are centered on the text's x height, larger ones sit on the baseline
     open func baselineOffset(for size: CGSize, font: ILFont?) -> CGFloat {
         guard let font else { return 0 }
@@ -121,8 +133,8 @@ final class CardAttachmentViewProvider: NSTextAttachmentViewProvider {
                 provider.loadView()
             }
             guard let attachment = provider.textAttachment as? CardAttachment, let view = provider.view else { return .zero }
-            let size = attachment.size(of: view, lineWidth: width, font: font)
-            return CGRect(x: 0, y: attachment.baselineOffset(for: size, font: font), width: size.width, height: size.height)
+            // the position is the baseline's, down from the top of the line, as the width left after it is
+            return attachment.bounds(of: view, lineWidth: width, font: font, lineHeight: proposedLineFragment.height, baseline: position.y)
         }
     }
 }

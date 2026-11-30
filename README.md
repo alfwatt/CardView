@@ -31,7 +31,7 @@ Markdown is the preferred way to fill a card, and to read what's in it:
 - `CardTextView.appendMarkdown(_:)`: append Markdown to the card, in its font size and top style
 - `CardTextView.baseURL` and `imageLoader`: where the card's images and links are relative to, and a closure
   which provides images before they are loaded from their URLs
-- `CardMarkdown.attributedString(from:fontSize:paragraph:baseURL:width:images:)` and
+- `CardMarkdown.attributedString(from:fontSize:paragraph:baseURL:width:images:metrics:)` and
   `CardMarkdown.markdown(from:baseURL:)`: the same, for building cards' text in the background
 
 Headings, paragraphs, **bold**, *italic*, `code`, ~~strikethrough~~, links, images, bulleted and numbered lists,
@@ -62,7 +62,8 @@ A good looking subclass of `NSTextView` and `UITextView`, laid out with TextKit 
   link in the card scrolls to it, as `scrollToAnchor(_:)` does, and `highlightAnchor(_:)` highlights one, e.g.
   the part of the card a link went to
 - **Rules, Images, Buttons and Views**: `appendRule(color:width:)`, `appendImage(_:source:)`,
-  `appendButton(_:image:action:)`, `appendButton(_:url:)`, `appendView(_:size:)`, which also embeds SwiftUI views
+  `appendButton(_:image:action:)`, `appendButton(_:url:)`, `appendView(_:size:)`, which also embeds SwiftUI views,
+  and `ruleMetrics` sets the gaps above and below the card's rules
 - **Columns**: `paragraphStyle(columns:)`, `pushColumns(_:)` and `useColumns(_:)` lay text out in columns
   with tab stops, `[.right(.fraction(0.33)), .left(.points(5))]` is a right tab a third of the way across
   the card and a left tab five points to the right of that, they're laid out again when the card is resized
@@ -90,7 +91,12 @@ The same `append…` methods, with a font size and paragraph style, for building
 Attachments are drawn by views with TextKit 2's `NSTextAttachmentViewProvider` on every platform,
 and follow light and dark mode:
 
-- `CardRuleAttachment`: a rule from where it starts across the card
+- `CardRuleAttachment`: a rule from where it starts across the card, spaced by a `CardRuleMetrics`: `above` is
+  the gap from the bottom of the line of text above to the rule's top edge, and `below` the gap from its bottom
+  edge to the top of the line below, in points. `.standard(fontSize:)` is a quarter of the font size on each side.
+  The rule's paragraph style makes up each gap with the spacing of the paragraphs next to it, so a paragraph above
+  with more `paragraphSpacing` than `above`, e.g. one typed or read from Markdown before the rule was inserted, leaves
+  a gap of its spacing. Markdown that's read leaves the gaps to its rules
 - `CardImageAttachment`: an image, scaled down to fit the card, template images are drawn in the text color,
   remote images load when they're shown
 - `CardButtonAttachment`: a button with an action, or which opens a URL

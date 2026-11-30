@@ -15,11 +15,14 @@ public enum CardMarkdown {
     /// @param paragraph style provided, with images and links relative to the
     /// @param baseURL and tables laid out across the
     /// @param width provided, the
-    /// @param images closure provides the images of URLs, before they're loaded from the URL
+    /// @param images closure provides the images of URLs, before they're loaded from the URL, and rules have the gaps of the
+    /// @param metrics provided, or the standard ones of the font size
     public static func attributedString(from markdown: String, fontSize: CGFloat = ILFont.cardBodySize,
                                         paragraph: NSParagraphStyle = .default, baseURL: URL? = nil,
-                                        width: CGFloat? = nil, images: ((URL) -> ILImage?)? = nil) throws -> NSAttributedString {
-        let reader = CardMarkdownReader(fontSize: fontSize, paragraph: paragraph, baseURL: baseURL, width: width, images: images)
+                                        width: CGFloat? = nil, images: ((URL) -> ILImage?)? = nil,
+                                        metrics: CardRuleMetrics? = nil) throws -> NSAttributedString {
+        let reader = CardMarkdownReader(fontSize: fontSize, paragraph: paragraph, baseURL: baseURL, width: width, images: images,
+                                        metrics: metrics ?? .standard(fontSize: fontSize))
         return try reader.read(markdown)
     }
 
@@ -140,6 +143,8 @@ struct CardMarkdownReader {
     let baseURL: URL?
     let width: CGFloat?
     let images: ((URL) -> ILImage?)?
+    /// the gaps around rules
+    let metrics: CardRuleMetrics
 
     /// a paragraph of the text, from the blocks the Markdown parser found it in
     struct Block {
@@ -152,6 +157,8 @@ struct CardMarkdownReader {
         var marker: String?
         /// the column of a table cell
         var cell: Int?
+        /// true if it's a rule, which is spaced from what's around it by its metrics
+        var rule = false
 
         /// space the paragraph from the one before it
         mutating func spaceBefore(_ space: CGFloat) {
@@ -246,8 +253,8 @@ struct CardMarkdownReader {
             if block.key != current?.key {
                 if let current {
                     text.append(NSAttributedString(string: "\n", attributes: current.attributes))
-                    if !CardMarkdownWriter.continues(current.block, block.block) {
-                        block.spaceBefore(fontSize * 0.5) // between a list, quote, table or code block and what's around it
+                    if !CardMarkdownWriter.continues(current.block, block.block), !current.rule, !block.rule {
+                        block.spaceBefore(fontSize * 0.5) // between a list, quote, table or code block and what's around it, a rule's metrics space it
                     }
                 }
                 lastCell = nil
@@ -303,7 +310,9 @@ struct CardMarkdownReader {
                 string = String(Character(.attachmentCharacter))
             }
             if block.block == .paragraph, string == "⸻", run.presentationIntent?.components.first?.kind == .thematicBreak {
-                attributes[.attachment] = CardRuleAttachment()
+                let rule = CardRuleAttachment()
+                rule.textStyle = attributes[.paragraphStyle] as? NSParagraphStyle
+                attributes[.attachment] = rule
                 string = String(Character(.attachmentCharacter))
             }
             // the spoiler characters start and end spoilers, which can span runs, e.g. `>!**bold** secret!<`
@@ -329,7 +338,41 @@ struct CardMarkdownReader {
             appendSegment()
         }
         text.hideSpoilers()
+        fitRules(in: text)
         return text
+    }
+
+    /// space each rule in the
+    /// @param text read from the paragraphs around it with the reader's metrics. The paragraphs next to a rule
+    /// are read with no more spacing on its side than the rule's gaps, which its own paragraph can't close
+    func fitRules(in text: NSMutableAttributedString) {
+        var rules: [Int] = []
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if value is CardRuleAttachment {
+                rules.append(range.location)
+            }
+        }
+        let string = text.string as NSString
+        /// limit the spacing of the paragraph at the location provided, if it isn't a rule's
+        func limit(_ location: Int, _ spacing: WritableKeyPath<NSMutableParagraphStyle, CGFloat>, to gap: CGFloat) {
+            let paragraph = string.paragraphRange(for: NSRange(location: location, length: 0))
+            guard !(text.attribute(.attachment, at: paragraph.location, effectiveRange: nil) is CardRuleAttachment) else { return }
+            text.enumerateAttribute(.paragraphStyle, in: paragraph) { value, range, _ in
+                guard var style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle, style[keyPath: spacing] > gap else { return }
+                style[keyPath: spacing] = gap
+                text.addAttribute(.paragraphStyle, value: style, range: range)
+            }
+        }
+        for location in rules {
+            let paragraph = string.paragraphRange(for: NSRange(location: location, length: 0))
+            if paragraph.location > 0 {
+                limit(paragraph.location - 1, \.paragraphSpacing, to: metrics.above)
+            }
+            if NSMaxRange(paragraph) < text.length {
+                limit(NSMaxRange(paragraph), \.paragraphSpacingBefore, to: metrics.below)
+            }
+            text.fitRule(at: location, metrics: metrics)
+        }
     }
 
     /// @returns the block of a run of text, from its presentation intent
@@ -341,12 +384,11 @@ struct CardMarkdownReader {
         var quoted = false
         var tableAlignments: [CardTableAlignment]?
         var header = false
-        var rule = false
 
         for component in components {
             switch component.kind {
             case .thematicBreak:
-                rule = true
+                block.rule = true
             case .header(let level):
                 block.block = .heading(level)
             case .codeBlock(let language):
@@ -404,9 +446,6 @@ struct CardMarkdownReader {
             let quote = CardMarkdown.attributes(for: .quote, fontSize: fontSize, paragraph: paragraph, width: width)
             attributes[.paragraphStyle] = quote[.paragraphStyle]
             attributes[.foregroundColor] = quote[.foregroundColor]
-        }
-        if rule, let style = attributes[.paragraphStyle] as? NSParagraphStyle { // the rule's line and the newline after it
-            attributes[.paragraphStyle] = CardRuleAttachment.paragraphStyle(style, fontSize: fontSize)
         }
         block.attributes = attributes
         return block

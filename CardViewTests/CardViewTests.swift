@@ -745,6 +745,91 @@ struct FormatterTests {
         #expect(card.markdown == "above\n\n---\n\n[link](https://istumbler.net)")
     }
 
+    /// press Backspace in the
+    /// @param card provided, as its user would
+    func backspace(_ card: CardTextView) {
+#if canImport(AppKit)
+        card.deleteBackward(nil)
+#else
+        card.deleteBackward()
+#endif
+        card.normalizeBlocks() // as Deck does after each change
+    }
+
+    /// the text view's own Backspace after a marker deletes its tab, and normalizing the blocks puts the marker back
+    @Test func markerComesBack() {
+        let card = makeCard()
+        card.isEditable = true
+        card.markdown = "- one"
+        card.storage.deleteCharacters(in: NSRange(location: 1, length: 1))
+        card.normalizeBlocks()
+        #expect(card.markdown == "- one")
+    }
+
+    /// Backspace right after a bullet makes the item body text, and the next one joins it to the line above
+    @Test func backspaceRemovesBullet() {
+        let card = makeCard()
+        card.isEditable = true
+        card.markdown = "above\n\n- one"
+        let text = (card.storage.string as NSString).range(of: "one")
+        card.selection = NSRange(location: text.location, length: 0)
+        backspace(card)
+        #expect(card.storage.string == "above\none")
+        #expect(card.markdown == "above\n\none")
+        #expect(card.block(at: card.storage.length - 1) == .paragraph)
+        #expect(card.selection == NSRange(location: 6, length: 0))
+        backspace(card)
+        #expect(card.markdown == "aboveone")
+    }
+
+    /// Backspace in an empty item removes its bullet, in an indented one it outdents it
+    @Test func backspaceEmptyAndIndented() {
+        let card = makeCard()
+        card.isEditable = true
+        card.convertsTypedMarkdown = true
+        type("- ", into: card)
+        #expect(card.selectedBlock == .listItem(ordered: false, depth: 0))
+        backspace(card)
+        #expect(card.storage.string == "")
+        #expect(card.markdown == "")
+
+        let nested = makeCard()
+        nested.isEditable = true
+        nested.markdown = "- one\n    - two"
+        let two = (nested.storage.string as NSString).range(of: "two")
+        #expect(nested.block(at: two.location) == .listItem(ordered: false, depth: 1))
+        nested.selection = NSRange(location: two.location, length: 0)
+        backspace(nested)
+        #expect(nested.markdown == "- one\n- two")
+        #expect(nested.block(at: nested.selection.location) == .listItem(ordered: false, depth: 0))
+        backspace(nested)
+        #expect(nested.markdown == "- one\n\ntwo")
+    }
+
+    /// an insertion point inside or before a list marker goes to the start of the item's text,
+    /// unless it's stepped back from there, when it goes to the end of the line above
+    @Test func selectionAvoidsMarkers() throws {
+        let text = try CardMarkdown.attributedString(from: "above\n\n- one", fontSize: 12)
+        #expect(text.string == "above\n•\tone")
+        func moved(_ location: Int, _ length: Int = 0, from previous: NSRange? = nil) -> NSRange {
+            CardTextView.selection(NSRange(location: location, length: length), avoidingMarkersIn: text, from: previous)
+        }
+        #expect(moved(6) == NSRange(location: 8, length: 0)) // a click before the marker
+        #expect(moved(7) == NSRange(location: 8, length: 0)) // or on it
+        #expect(moved(9) == NSRange(location: 9, length: 0)) // in the text
+        #expect(moved(3) == NSRange(location: 3, length: 0))
+        #expect(moved(7, from: NSRange(location: 8, length: 0)) == NSRange(location: 5, length: 0)) // the left arrow
+        #expect(moved(6, from: NSRange(location: 10, length: 0)) == NSRange(location: 8, length: 0)) // to the start of the line
+        #expect(moved(7, 1, from: NSRange(location: 8, length: 0)) == NSRange(location: 6, length: 2)) // shift-left takes the marker
+        #expect(moved(2, 5, from: NSRange(location: 2, length: 0)) == NSRange(location: 2, length: 6)) // shift-down past it
+
+        let card = makeCard()
+        card.isEditable = true
+        card.markdown = "above\n\n- one"
+        card.selection = NSRange(location: 6, length: 0)
+        #expect(card.selection == NSRange(location: 8, length: 0))
+    }
+
     @Test func listNumbers() {
         let card = makeCard()
         card.markdown = "1. one\n2. two"
@@ -844,15 +929,17 @@ struct FormatterTests {
         #expect(card.markdown == "- wonex\n\nafter")
     }
 
-    /// what's typed in the empty paragraph after a rule doesn't take the rule's short line
-    @Test func textAfterARule() {
+    /// what's typed in the empty paragraph after a rule doesn't take the rule's line or spacing, but the text's style
+    @Test func textAfterARule() throws {
         let card = editingCard()
         type("above\n---\nbelow", into: card)
         #expect(card.markdown == "above\n\n---\n\nbelow")
-        let rule = card.storage.attribute(.paragraphStyle, at: 6, effectiveRange: nil) as? NSParagraphStyle
-        let below = card.storage.attribute(.paragraphStyle, at: card.storage.length - 1, effectiveRange: nil) as? NSParagraphStyle
-        #expect(rule?.maximumLineHeight == 7)
-        #expect(below?.maximumLineHeight == 0)
+        let above = try #require(card.storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        let rule = try #require(card.storage.attribute(.paragraphStyle, at: 6, effectiveRange: nil) as? NSParagraphStyle)
+        let below = try #require(card.storage.attribute(.paragraphStyle, at: card.storage.length - 1, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(rule.maximumLineHeight > 0)
+        #expect(below == above)
+        #expect(below.maximumLineHeight == 0)
 
         let inserted = makeCard()
         inserted.isEditable = true
@@ -860,7 +947,10 @@ struct FormatterTests {
         inserted.selection = NSRange(location: 5, length: 0)
         inserted.insertRule()
         type("below", into: inserted)
-        #expect((inserted.storage.attribute(.paragraphStyle, at: inserted.storage.length - 1, effectiveRange: nil) as? NSParagraphStyle)?.maximumLineHeight == 0)
+        let paragraph = CardMarkdown.attributes(for: .paragraph, fontSize: 12, paragraph: inserted.topStyle)[.paragraphStyle] as? NSParagraphStyle
+        let typed = inserted.storage.attribute(.paragraphStyle, at: inserted.storage.length - 1, effectiveRange: nil) as? NSParagraphStyle
+        #expect(typed == paragraph)
+        #expect(typed?.maximumLineHeight == 0)
     }
 
     @Test func ruleAndCode() {
@@ -886,31 +976,39 @@ struct FormatterTests {
         #expect(CardAttachment.fit(CGSize(width: 50, height: 100), in: 100) == CGSize(width: 50, height: 100))
     }
 
+    /// a rule is as wide as what's left of its line, and as tall as the line, whatever its thickness
     @Test func ruleFillsLine() {
         let rule = CardRuleAttachment(width: 2)
-        let size = rule.size(of: rule.makeView(), lineWidth: 300, font: nil)
-        #expect(size == CGSize(width: 300, height: 4))
+        let view = rule.makeView()
+        #expect(rule.size(of: view, lineWidth: 300, font: nil) == CGSize(width: 300, height: 2))
+        #expect(rule.bounds(of: view, lineWidth: 300, font: nil, lineHeight: 8, baseline: 5) == CGRect(x: 0, y: -3, width: 300, height: 8))
     }
 
-    /// a rule's line is shorter than the text's, close under the text above it, with 2 points more room below it
+    /// a rule's line is the rule and as much of its gaps as it can take on both sides, its paragraph's spacing the rest
     @Test func ruleParagraphStyle() throws {
+        let metrics = CardRuleMetrics(above: 5, below: 3)
+        let text = NSMutableParagraphStyle()
+        text.paragraphSpacing = 1
+        text.lineSpacing = 2
+        text.headIndent = 10
+        let style = metrics.paragraphStyle(text, width: 1, spacingAbove: 1, spacingBelow: 0)
+        #expect(style.minimumLineHeight == 7 && style.maximumLineHeight == 7) // 3 points on each side of the rule
+        #expect(style.paragraphSpacingBefore == 1) // with the 1 after the paragraph above and the 3 in the line, 5
+        #expect(style.paragraphSpacing == 0)
+        #expect(style.lineSpacing == 0)
+        #expect(style.headIndent == 10)
+
+        let crowded = metrics.paragraphStyle(text, width: 1, spacingAbove: 8, spacingBelow: 0) // more than the gap above
+        #expect(crowded.maximumLineHeight == 1)
+        #expect(crowded.paragraphSpacingBefore == 0)
+        #expect(crowded.paragraphSpacing == 3)
+
         let read = try CardMarkdown.attributedString(from: "Above\n\n---\n\nBelow", fontSize: 12)
-        let text = try #require(read.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
         let rule = try #require(read.attribute(.paragraphStyle, at: 6, effectiveRange: nil) as? NSParagraphStyle)
         #expect(read.attribute(.attachment, at: 6, effectiveRange: nil) is CardRuleAttachment)
-        #expect(text.maximumLineHeight == 0)
-        #expect(rule.maximumLineHeight == 7) // 12 × 0.6, rounded
-        #expect(rule.paragraphSpacing == text.paragraphSpacing + 2)
         #expect(read.attribute(.paragraphStyle, at: 7, effectiveRange: nil) as? NSParagraphStyle == rule) // and the newline ending it
-
-        let card = makeCard()
-        card.append("Above")
-        card.appendRule()
-        card.append("\nBelow")
-        let appended = try #require(card.storage.attribute(.paragraphStyle, at: 6, effectiveRange: nil) as? NSParagraphStyle)
-        #expect(appended.maximumLineHeight == 7)
-        #expect(appended.paragraphSpacing == card.topStyle.paragraphSpacing + 2)
-        #expect((card.storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.maximumLineHeight == 0)
+        #expect((read.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing == 3) // no more than the gap
+        #expect((read.attribute(.paragraphStyle, at: 8, effectiveRange: nil) as? NSParagraphStyle)?.maximumLineHeight == 0)
     }
 
     /// the rule is drawn inside its short line, not clipped by it
@@ -935,6 +1033,145 @@ struct FormatterTests {
         #expect(lines[1].height < lines[0].height) // shorter than the text's
         #expect(lines[1].height <= 7)
         #expect(rule.minY >= lines[1].minY && rule.maxY <= lines[1].maxY)
+    }
+
+    // MARK: - Rule Metrics
+
+    /// the gaps between rules and the text around them, measured in the card as TextKit lays it out at 12 points,
+    /// before `CardRuleMetrics`: a rule appended after a line of text, and one read from Markdown between paragraphs
+    static let oldAppendedGaps: (above: CGFloat, below: CGFloat) = (2, 6)
+    static let oldMarkdownGaps: (above: CGFloat, below: CGFloat) = (14, 18)
+
+    enum RuleSource: String, CaseIterable, CustomTestStringConvertible {
+        case appended, section, markdown, typed, inserted
+
+        var testDescription: String { rawValue }
+
+        /// @returns a card with a rule between two lines of text, from this source, with the
+        /// @param metrics provided, or the standard ones
+        @MainActor func card(metrics: CardRuleMetrics? = nil) -> CardTextView {
+            let card = makeCard()
+            card.ruleMetrics = metrics
+            switch self {
+            case .appended:
+                card.append("Above")
+                card.appendRule()
+                card.append("\nBelow")
+            case .section:
+                card.append("Above")
+                card.appendSection("Section", image: nil, attributes: [:])
+                card.append("\nBelow")
+            case .markdown:
+                card.markdown = "Above\n\n---\n\nBelow"
+            case .typed:
+                card.isEditable = true
+                card.convertsTypedMarkdown = true
+                type("Above\n---\nBelow", into: card)
+            case .inserted:
+                card.isEditable = true
+                card.append("Above")
+                card.selection = NSRange(location: 5, length: 0)
+                card.insertRule()
+                type("Below", into: card)
+            }
+            return card
+        }
+    }
+
+    /// a rule's gaps in the laid out card are its metrics, wherever it came from
+    @Test(arguments: RuleSource.allCases)
+    func standardRuleGaps(_ source: RuleSource) throws {
+        let gaps = ruleGaps(source.card())
+        try #require(gaps.count == 1)
+        let standard = CardRuleMetrics.standard(fontSize: 12)
+        #expect(standard == CardRuleMetrics(above: 3, below: 3))
+        #expect(abs(gaps[0].above - standard.above) <= 0.5, "above \(gaps[0].above)")
+        #expect(abs(gaps[0].below - standard.below) <= 0.5, "below \(gaps[0].below)")
+    }
+
+    /// a card's own metrics are used by each of its rules
+    @Test(arguments: RuleSource.allCases)
+    func customRuleGaps(_ source: RuleSource) throws {
+        let metrics = CardRuleMetrics(above: 1, below: 9)
+        let gaps = ruleGaps(source.card(metrics: metrics))
+        try #require(gaps.count == 1)
+        #expect(abs(gaps[0].above - metrics.above) <= 0.5, "above \(gaps[0].above)")
+        #expect(abs(gaps[0].below - metrics.below) <= 0.5, "below \(gaps[0].below)")
+    }
+
+    /// the gaps of rules at other font sizes, and thicker rules, are their metrics too
+    @Test(arguments: [10, 13, 17, 24] as [CGFloat])
+    func ruleGapsAtSize(_ size: CGFloat) throws {
+        let card = makeCard()
+        card.fontSize = size
+        card.markdown = "# Title\n\n---\n\n- item"
+        card.appendRule(width: 2.5)
+        card.append("\nBelow")
+        let gaps = ruleGaps(card)
+        let standard = CardRuleMetrics.standard(fontSize: size)
+        try #require(gaps.count == 2)
+        for gap in gaps {
+            #expect(abs(gap.above - standard.above) <= 0.5 && abs(gap.below - standard.below) <= 0.5, "\(gap) at \(size)")
+        }
+    }
+
+    /// the spacing of the paragraphs around a rule is part of its gaps, including the line spacing TextKit 2 puts above
+    /// the first line of the paragraph below it
+    @Test func ruleGapsWithSpacing() throws {
+        let card = makeCard()
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 1
+        style.paragraphSpacing = 1
+        style.paragraphSpacingBefore = 1
+        card.push(style)
+        card.append("One")
+        card.appendNewline()
+        card.append("Above")
+        card.appendRule()
+        card.append("\nBelow")
+        let gap = try #require(ruleGaps(card).first)
+        #expect(abs(gap.above - 3) <= 0.5 && abs(gap.below - 3) <= 0.5, "\(gap)")
+    }
+
+    /// the standard gaps are tighter than the old ones: much tighter in Markdown, and below an appended rule,
+    /// whose gap above was 2 points and is now a quarter of the font size, 3, so it's clear of the descenders
+    @Test func standardIsTighter() throws {
+        let appended = try #require(ruleGaps(RuleSource.appended.card()).first)
+        let markdown = try #require(ruleGaps(RuleSource.markdown.card()).first)
+        #expect(markdown.above < Self.oldMarkdownGaps.above && markdown.below < Self.oldMarkdownGaps.below)
+        #expect(appended.below < Self.oldAppendedGaps.below)
+        #expect(appended.above + appended.below < Self.oldAppendedGaps.above + Self.oldAppendedGaps.below)
+    }
+
+    /// a rule inserted under a paragraph with more spacing after it than the gap above can't close it, the gap is that spacing,
+    /// the paragraph's style isn't changed, the gap below is still the metrics'
+    @Test func ruleUnderSpacedParagraph() throws {
+        let card = makeCard()
+        card.isEditable = true
+        card.markdown = "Above"
+        let spacing = try #require((card.storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing)
+        card.selection = NSRange(location: 5, length: 0)
+        card.insertRule()
+        type("Below", into: card)
+        let gap = try #require(ruleGaps(card).first)
+        #expect(spacing == 6)
+        #expect((card.storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing == spacing)
+        #expect(abs(gap.above - spacing) <= 0.5)
+        #expect(abs(gap.below - 3) <= 0.5)
+    }
+
+    /// the line of text typed after a rule is as tall as the text's, not the rule's line
+    @Test func lineAfterARule() throws {
+        let card = RuleSource.typed.card()
+        let manager = try #require(card.textLayoutManager)
+        var heights: [CGFloat] = []
+        manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { fragment in
+            heights.append(fragment.textLineFragments.first?.typographicBounds.height ?? 0)
+            return true
+        }
+        try #require(heights.count == 3)
+        #expect(heights[2] == heights[0])
+        #expect(heights[1] < heights[0])
     }
 
     @Test func imageScales() {
@@ -1394,5 +1631,35 @@ extension CardEditorAttachment {
     @MainActor func control<Control>(_ type: Control.Type) -> Control {
         _ = makeView()
         return control as! Control
+    }
+}
+
+// MARK: - Rule Gaps
+
+/// @returns the gaps above and below each rule in the
+/// @param card provided, as TextKit lays it out: from the bottom of the last line of the fragment before the rule's to the top
+/// of the line the rule's view draws, and from its bottom to the top of the first line of the fragment after it
+@MainActor func ruleGaps(_ card: CardTextView) -> [(above: CGFloat, below: CGFloat)] {
+    guard let manager = card.textLayoutManager else { return [] }
+    manager.ensureLayout(for: manager.documentRange)
+    var lines: [(top: CGFloat, bottom: CGFloat)] = [] // the top of each fragment's first line and the bottom of its last
+    var rules: [(index: Int, rect: CGRect)] = []
+    manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { fragment in
+        let origin = fragment.layoutFragmentFrame.origin
+        let first = fragment.textLineFragments.first?.typographicBounds ?? .zero
+        let last = fragment.textLineFragments.last?.typographicBounds ?? .zero
+        for provider in fragment.textAttachmentViewProviders {
+            if let rule = provider.textAttachment as? CardRuleAttachment {
+                let frame = fragment.frameForTextAttachment(at: provider.location).offsetBy(dx: origin.x, dy: origin.y)
+                rules.append((lines.count, CardRuleView.line(in: frame, width: rule.width)))
+            }
+        }
+        lines.append((origin.y + first.minY, origin.y + last.maxY))
+        return true
+    }
+    return rules.map { index, rect in
+        let above = index > 0 ? rect.minY - lines[index - 1].bottom : rect.minY
+        let below = index + 1 < lines.count ? lines[index + 1].top - rect.maxY : .infinity
+        return (above, below)
     }
 }

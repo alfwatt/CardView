@@ -252,18 +252,26 @@ public extension CardTextView {
 
     // MARK: - Inserting
 
-    /// insert a rule in a paragraph of its own, in place of the selection
+    /// insert a rule in a paragraph of its own, in place of the selection, with the card's `ruleMetrics`
     func insertRule() {
         let string = storage.string as NSString
         let range = selection
         let attributes = CardMarkdown.attributes(for: .paragraph, fontSize: fontSize, paragraph: topStyle)
+        let paragraph = attributes[.paragraphStyle] as? NSParagraphStyle ?? topStyle
         let rule = NSMutableAttributedString()
         if range.location > 0, string.character(at: range.location - 1) != 0x0A {
             rule.append(NSAttributedString(string: "\n", attributes: attributes))
         }
-        rule.appendAttachment(CardRuleAttachment(), fontSize: fontSize, paragraph: CardRuleAttachment.paragraphStyle(topStyle, fontSize: fontSize))
+        let location = range.location + rule.length
+        let attachment = CardRuleAttachment()
+        attachment.textStyle = paragraph
+        rule.appendAttachment(attachment, fontSize: fontSize, paragraph: paragraph)
         rule.append(NSAttributedString(string: "\n", attributes: attributes))
-        replace(range, with: rule)
+        edit(range) { storage in
+            storage.replaceCharacters(in: range, with: rule)
+            storage.fitRule(at: location, metrics: ruleMetrics ?? .standard(fontSize: fontSize)) // between the paragraphs it's inserted in
+        }
+        selection = NSRange(location: range.location + rule.length, length: 0)
     }
 
     /// insert an
@@ -352,30 +360,104 @@ extension CardTextView {
     /// @returns the
     /// @param attributes the text view takes from the character before the insertion point, for what's typed next:
     /// never a list item's marker, its tab is right before the item's text and `normalizeBlocks()` would replace the typing
-    /// with the marker, nor a rule's short line, in the empty paragraph after it
+    /// with the marker, nor a rule's line and spacing, in the empty paragraph after it, which gets the style of the text
+    /// the rule's was made from, or a paragraph's if the rule was pasted
     private func typing(_ attributes: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
         var typing = attributes
         typing[.cardListMarker] = nil
         if let style = typing[.paragraphStyle] as? NSParagraphStyle, style.maximumLineHeight > 0,
-           let rule = ruleStyle(before: selection.location), rule.isEqual(style) {
-            typing[.paragraphStyle] = CardRuleAttachment.textStyle(style)
+           let (rule, ruleStyle) = rule(before: selection.location), ruleStyle.isEqual(style) {
+            typing[.paragraphStyle] = rule.textStyle
+                ?? CardMarkdown.attributes(for: .paragraph, fontSize: fontSize, paragraph: topStyle)[.paragraphStyle]
         }
         return typing
     }
 
-    /// @returns the paragraph style of the rule in the paragraph before the empty one at the
-    /// @param location provided, if it's after a rule
-    private func ruleStyle(before location: Int) -> NSParagraphStyle? {
+    /// @returns the rule in the paragraph before the empty one at the
+    /// @param location provided, and its paragraph style, if it's after a rule
+    private func rule(before location: Int) -> (CardRuleAttachment, NSParagraphStyle)? {
         let text: NSTextStorage? = textStorage // not made yet while the view is
         guard let text, location > 0, location <= text.length else { return nil }
         let string = text.string as NSString
         guard string.character(at: location - 1) == 0x0A, location == string.length || string.character(at: location) == 0x0A else { return nil }
-        let rule = string.paragraphRange(for: NSRange(location: location - 1, length: 0))
-        guard text.attribute(.attachment, at: rule.location, effectiveRange: nil) is CardRuleAttachment else { return nil }
-        return text.attribute(.paragraphStyle, at: rule.location, effectiveRange: nil) as? NSParagraphStyle
+        let paragraph = string.paragraphRange(for: NSRange(location: location - 1, length: 0))
+        guard let rule = text.attribute(.attachment, at: paragraph.location, effectiveRange: nil) as? CardRuleAttachment,
+              let style = text.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle else { return nil }
+        return (rule, style)
+    }
+
+    // MARK: - List Markers
+
+    /// @returns the range of the list marker of the paragraph at the
+    /// @param location provided in the
+    /// @param text provided, if it's a list item
+    static func listMarker(at location: Int, in text: NSAttributedString) -> NSRange? {
+        let string = text.string as NSString
+        guard location <= string.length else { return nil }
+        var start = 0, contentsEnd = 0
+        string.getParagraphStart(&start, end: nil, contentsEnd: &contentsEnd, for: NSRange(location: location, length: 0))
+        let contents = NSRange(location: start, length: contentsEnd - start)
+        var marker = NSRange()
+        guard contents.length > 0, text.attribute(.cardListMarker, at: start, longestEffectiveRange: &marker, in: contents) != nil else { return nil }
+        return marker
+    }
+
+    /// @returns the
+    /// @param range proposed for the selection of the
+    /// @param text provided, moved out of its list items' markers, which aren't text to edit: an insertion point inside
+    /// or before a marker goes to the start of its item's text, or to the end of the line above when it's stepped back
+    /// from there, e.g. with the left arrow, from the
+    /// @param previous selection, nil for a click or tap, which always lands in the item's text.
+    /// An end of a longer selection inside a marker goes to the marker's start when it's extended backward, its end otherwise
+    static func selection(_ range: NSRange, avoidingMarkersIn text: NSAttributedString, from previous: NSRange?) -> NSRange {
+        if range.length == 0 {
+            guard let marker = listMarker(at: range.location, in: text), range.location >= marker.location,
+                  range.location < NSMaxRange(marker) else { return range }
+            if let previous, previous.length == 0, previous.location == NSMaxRange(marker), marker.location > 0 {
+                return NSRange(location: marker.location - 1, length: 0) // stepped back from the item's text
+            }
+            return NSRange(location: NSMaxRange(marker), length: 0)
+        }
+        func moved(_ location: Int, backward: Bool) -> Int {
+            guard let marker = listMarker(at: location, in: text), location > marker.location, location < NSMaxRange(marker) else { return location }
+            return backward ? marker.location : NSMaxRange(marker)
+        }
+        let start = moved(range.location, backward: previous.map { $0.location > range.location } ?? false)
+        let end = moved(NSMaxRange(range), backward: previous.map { NSMaxRange($0) > NSMaxRange(range) } ?? false)
+        return NSRange(location: start, length: max(end - start, 0))
+    }
+
+    /// Backspace right after a list item's marker outdents the item a level, or makes it body text at the top level,
+    /// as Pages, Notes and TextEdit do, the next one joins it to the line above. The text view's own would delete the
+    /// marker's tab, and `normalizeBlocks()` would put the marker back, the paragraph is still a list item
+    /// @returns true if the item was outdented or made body text
+    func deleteListMarker() -> Bool {
+        let range = selection
+        guard range.length == 0, let marker = Self.listMarker(at: range.location, in: storage), range.location == NSMaxRange(marker),
+              let block = storage.attribute(.cardBlock, at: marker.location, effectiveRange: nil) as? CardBlock,
+              case .listItem(let ordered, let depth) = block else { return false }
+        setBlock(depth > 0 ? .listItem(ordered: ordered, depth: depth - 1) : .paragraph)
+        return true
     }
 
 #if canImport(AppKit)
+    open override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        let text: NSTextStorage? = textStorage // not made yet while the view is
+        guard let text else {
+            super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+            return
+        }
+        let previous = isClicking ? nil : selectedRange()
+        let moved = ranges.map { NSValue(range: Self.selection($0.rangeValue, avoidingMarkersIn: text, from: previous)) }
+        super.setSelectedRanges(moved, affinity: affinity, stillSelecting: stillSelecting)
+    }
+
+    open override func deleteBackward(_ sender: Any?) {
+        if !deleteListMarker() {
+            super.deleteBackward(sender)
+        }
+    }
+
     open override func insertNewline(_ sender: Any?) {
         super.insertNewline(sender)
         typed("\n")
@@ -389,6 +471,33 @@ extension CardTextView {
         }
     }
 #elseif !os(tvOS)
+    open override var selectedTextRange: UITextRange? {
+        get { super.selectedTextRange }
+        set {
+            let text: NSTextStorage? = textStorage // not made yet while the view is
+            guard let newValue, let text else {
+                super.selectedTextRange = newValue
+                return
+            }
+            let location = offset(from: beginningOfDocument, to: newValue.start)
+            let range = NSRange(location: location, length: offset(from: newValue.start, to: newValue.end))
+            let moved = Self.selection(range, avoidingMarkersIn: text, from: isClicking ? nil : selectedRange)
+            isClicking = false
+            guard moved != range, let start = position(from: beginningOfDocument, offset: moved.location),
+                  let end = position(from: start, offset: moved.length) else {
+                super.selectedTextRange = newValue
+                return
+            }
+            super.selectedTextRange = textRange(from: start, to: end)
+        }
+    }
+
+    open override func deleteBackward() {
+        if !deleteListMarker() {
+            super.deleteBackward()
+        }
+    }
+
     open override func insertText(_ text: String) {
         super.insertText(text)
         typed(text)

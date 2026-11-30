@@ -45,6 +45,10 @@ open class CardTextView: ILTextView {
     /// the size of the card's body text, headers are larger
     public var fontSize: CGFloat = ILFont.cardBodySize
 
+    /// the gaps above and below the card's rules, those appended, inserted, typed or read from Markdown after it's set,
+    /// nil for the standard ones of its font size
+    public var ruleMetrics: CardRuleMetrics?
+
     /// the URL images and links in the card's Markdown are relative to, e.g. the folder of its file
     public var baseURL: URL?
 
@@ -63,6 +67,8 @@ open class CardTextView: ILTextView {
                                                                     valueOptions: .strongMemory)
     /// the width of the text the columns and tables were laid out in
     private var laidOutWidth: CGFloat = 0
+    /// true while a click or tap sets the selection, which lands in a list item's text rather than stepping over its marker
+    var isClicking = false
 
     /// the space around the text of every card, on the Mac and iOS, a TV's cards stay inside its title safe area
     static let margin: CGFloat = 16
@@ -142,7 +148,7 @@ open class CardTextView: ILTextView {
         }
         set {
             let text = (try? CardMarkdown.attributedString(from: newValue, fontSize: fontSize, paragraph: topStyle, baseURL: baseURL, width: textWidth > 0 ? textWidth : nil,
-                                                         images: imageLoader))
+                                                         images: imageLoader, metrics: ruleMetrics))
                 ?? NSAttributedString(string: newValue, attributes: CardStyle.text.attributes(fontSize: fontSize, paragraph: topStyle))
             storage.setAttributedString(text)
             laidOutWidth = textWidth
@@ -154,7 +160,7 @@ open class CardTextView: ILTextView {
     @discardableResult
     public func appendMarkdown(_ markdown: String) -> NSAttributedString {
         let text = (try? CardMarkdown.attributedString(from: markdown, fontSize: fontSize, paragraph: topStyle, baseURL: baseURL, width: textWidth > 0 ? textWidth : nil,
-                                                         images: imageLoader))
+                                                         images: imageLoader, metrics: ruleMetrics))
             ?? NSAttributedString(string: markdown, attributes: CardStyle.text.attributes(fontSize: fontSize, paragraph: topStyle))
         storage.append(text)
         return text
@@ -572,7 +578,7 @@ open class CardTextView: ILTextView {
     /// @param attributes provided, e.g. the `sectionAttributes` of an action, with a rule under it
     @discardableResult
     public func appendSection(_ title: String, image: ILImage?, attributes: [NSAttributedString.Key: Any]) -> NSAttributedString {
-        storage.appendSection(title, image: image, attributes: attributes, fontSize: fontSize, paragraph: topStyle)
+        storage.appendSection(title, image: image, attributes: attributes, fontSize: fontSize, paragraph: topStyle, metrics: ruleMetrics)
     }
 
     /// @returns the attributes of text in the
@@ -593,11 +599,11 @@ open class CardTextView: ILTextView {
 
     /// append a rule across the card, in the
     /// @param color provided or the pale text color, at the
-    /// @param width provided
+    /// @param width provided, with the card's `ruleMetrics`
     @discardableResult
     @objc(appendRuleWithColor:width:)
     public func appendRule(color: ILColor? = nil, width: CGFloat = 1) -> NSAttributedString {
-        storage.appendRule(color: color, width: width, fontSize: fontSize, paragraph: topStyle)
+        storage.appendRule(color: color, width: width, fontSize: fontSize, paragraph: topStyle, metrics: ruleMetrics)
     }
 
     // MARK: - Attachments
@@ -993,6 +999,8 @@ open class CardTextView: ILTextView {
             return
         }
         else { // and an editable card's click puts the insertion point in the spoiler it reveals
+            isClicking = true // the text view tracks the click until the mouse is up
+            defer { isClicking = false }
             super.mouseDown(with: event)
         }
     }
@@ -1014,7 +1022,11 @@ open class CardTextView: ILTextView {
                isAttachmentLine(at: index) {
                 return false
             }
-            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+            let begins = super.gestureRecognizerShouldBegin(gestureRecognizer)
+            if begins, gestureRecognizer is UITapGestureRecognizer {
+                isClicking = true // until the tap sets the selection
+            }
+            return begins
         }
         guard let index = characterIndex(at: gestureRecognizer.location(in: self)) else { return false }
         return action(at: index) != nil || anchorLink(at: index) != nil || (revealsSpoilers && spoiler(at: index) != nil)

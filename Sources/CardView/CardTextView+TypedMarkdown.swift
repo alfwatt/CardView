@@ -134,11 +134,15 @@ extension CardTextView {
                 return true
             }
             if matches(Self.ruleLine, line) != nil {
+                let paragraph = storage.attribute(.paragraphStyle, at: previous.text.location, effectiveRange: nil) as? NSParagraphStyle ?? topStyle
+                let attachment = CardRuleAttachment()
+                attachment.textStyle = paragraph // the line's, what's typed after the rule gets it
                 let rule = NSMutableAttributedString()
-                rule.appendAttachment(CardRuleAttachment(), fontSize: fontSize, paragraph: CardRuleAttachment.paragraphStyle(topStyle, fontSize: fontSize))
+                rule.appendAttachment(attachment, fontSize: fontSize, paragraph: paragraph)
                 let selected = selection
                 edit(previous.text) { storage in
                     storage.replaceCharacters(in: previous.text, with: rule)
+                    storage.fitRule(at: previous.text.location, metrics: ruleMetrics ?? .standard(fontSize: fontSize))
                 }
                 selection = Self.map(selected, through: [(previous.text, rule.length)], length: storage.length)
                 return true

@@ -116,23 +116,63 @@ public extension NSMutableAttributedString {
 
     /// append a rule across the card in the
     /// @param color provided, the pale text color by default, at the
-    /// @param width provided. Each rule is its own paragraph, the next line follows right below it, without a blank line,
-    /// on a line shorter than the text's, close under the text above it
+    /// @param width provided, with the standard `CardRuleMetrics` of the font size. Each rule is its own paragraph,
+    /// the next line follows right below it, without a blank line
     @discardableResult
     @objc(appendRuleWithColor:width:fontSize:paragraph:)
     func appendRule(color: ILColor? = nil, width: CGFloat = 1, fontSize: CGFloat, paragraph: NSParagraphStyle) -> NSAttributedString {
+        appendRule(color: color, width: width, fontSize: fontSize, paragraph: paragraph, metrics: nil)
+    }
+
+    /// append a rule across the card in the
+    /// @param color provided, the pale text color by default, at the
+    /// @param width provided, with the gaps of the
+    /// @param metrics provided, or the standard ones of the font size, from the paragraph above it,
+    /// and to text appended after it in the same paragraph style. Each rule is its own paragraph,
+    /// the next line follows right below it, without a blank line
+    @discardableResult
+    func appendRule(color: ILColor? = nil, width: CGFloat = 1, fontSize: CGFloat, paragraph: NSParagraphStyle,
+                    metrics: CardRuleMetrics? = nil) -> NSAttributedString {
         appendNewline(fontSize: fontSize, paragraph: paragraph)
-        return appendAttachment(CardRuleAttachment(color: color, width: width), fontSize: fontSize,
-                                paragraph: CardRuleAttachment.paragraphStyle(paragraph, fontSize: fontSize))
+        let rule = CardRuleAttachment(color: color, width: width)
+        rule.textStyle = paragraph
+        let start = length
+        appendAttachment(rule, fontSize: fontSize, paragraph: paragraph)
+        fitRule(at: start, metrics: metrics ?? .standard(fontSize: fontSize))
+        return attributedSubstring(from: NSRange(location: start, length: length - start))
+    }
+
+    /// give the rule at the start of the paragraph at the
+    /// @param index provided the paragraph style for the gaps of the
+    /// @param metrics provided, from the spacing after the paragraph above it and before the one below it,
+    /// or before its own text's paragraph style when there's nothing below it yet, as there isn't when it's appended
+    func fitRule(at index: Int, metrics: CardRuleMetrics) {
+        guard index < length, let rule = attribute(.attachment, at: index, effectiveRange: nil) as? CardRuleAttachment else { return }
+        let text = string as NSString
+        let paragraph = text.paragraphRange(for: NSRange(location: index, length: 0))
+        let style = rule.textStyle ?? attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle ?? .default
+        var spacingAbove: CGFloat = 0
+        if paragraph.location > 0 {
+            let above = text.paragraphRange(for: NSRange(location: paragraph.location - 1, length: 0))
+            spacingAbove = (attribute(.paragraphStyle, at: above.location, effectiveRange: nil) as? NSParagraphStyle)?.paragraphSpacing ?? 0
+        }
+        var below = style
+        if NSMaxRange(paragraph) < length {
+            below = attribute(.paragraphStyle, at: NSMaxRange(paragraph), effectiveRange: nil) as? NSParagraphStyle ?? .default
+        }
+        let spacingBelow = below.paragraphSpacingBefore + below.lineSpacing // TextKit 2 puts the line spacing above a paragraph's first line too
+        addAttribute(.paragraphStyle, value: metrics.paragraphStyle(style, width: rule.width, spacingAbove: spacingAbove, spacingBelow: spacingBelow),
+                     range: paragraph)
     }
 
     /// append a section's
     /// @param title as a subheader, on a new line, after a small
     /// @param image if there is one, both with the
-    /// @param attributes provided, e.g. a card's `actionAttributes`, with a rule under it
+    /// @param attributes provided, e.g. a card's `actionAttributes`, with a rule under it, with the gaps of the
+    /// @param metrics provided, or the standard ones
     @discardableResult
     func appendSection(_ title: String, image: ILImage? = nil, attributes: [NSAttributedString.Key: Any] = [:],
-                       fontSize: CGFloat, paragraph: NSParagraphStyle) -> NSAttributedString {
+                       fontSize: CGFloat, paragraph: NSParagraphStyle, metrics: CardRuleMetrics? = nil) -> NSAttributedString {
         let start = length
         appendNewline(fontSize: fontSize, paragraph: paragraph)
         let header = length
@@ -142,7 +182,7 @@ public extension NSMutableAttributedString {
         }
         append(title, style: .subheader, fontSize: fontSize, paragraph: paragraph)
         addAttributes(attributes, range: NSRange(location: header, length: length - header))
-        appendRule(fontSize: fontSize, paragraph: paragraph)
+        appendRule(fontSize: fontSize, paragraph: paragraph, metrics: metrics)
         return attributedSubstring(from: NSRange(location: start, length: length - start))
     }
 
