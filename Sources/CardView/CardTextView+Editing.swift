@@ -406,8 +406,8 @@ extension CardTextView {
     /// @param range proposed for the selection of the
     /// @param text provided, moved out of its list items' markers, which aren't text to edit: an insertion point inside
     /// or before a marker goes to the start of its item's text, or to the end of the line above when it's stepped back
-    /// from there, e.g. with the left arrow, from the
-    /// @param previous selection, nil for a click or tap, which always lands in the item's text.
+    /// from there with a key, e.g. the left arrow, from the
+    /// @param previous selection, nil for any other change, a click, a tap or typing, which always lands in the item's text.
     /// An end of a longer selection inside a marker goes to the marker's start when it's extended backward, its end otherwise
     static func selection(_ range: NSRange, avoidingMarkersIn text: NSAttributedString, from previous: NSRange?) -> NSRange {
         if range.length == 0 {
@@ -447,10 +447,27 @@ extension CardTextView {
             super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
             return
         }
-        let previous = isClicking ? nil : selectedRange()
+        let previous = isSteppingBack ? selectedRange() : nil
         let moved = ranges.map { NSValue(range: Self.selection($0.rangeValue, avoidingMarkersIn: text, from: previous)) }
         super.setSelectedRanges(moved, affinity: affinity, stillSelecting: stillSelecting)
     }
+
+    /// does a
+    /// @param move backward, which can step back over a list item's marker, see `isSteppingBack`
+    private func steppingBack(_ move: () -> Void) {
+        isSteppingBack = true
+        defer { isSteppingBack = false }
+        move()
+    }
+
+    open override func moveLeft(_ sender: Any?) { steppingBack { super.moveLeft(sender) } }
+    open override func moveBackward(_ sender: Any?) { steppingBack { super.moveBackward(sender) } }
+    open override func moveWordLeft(_ sender: Any?) { steppingBack { super.moveWordLeft(sender) } }
+    open override func moveWordBackward(_ sender: Any?) { steppingBack { super.moveWordBackward(sender) } }
+    open override func moveLeftAndModifySelection(_ sender: Any?) { steppingBack { super.moveLeftAndModifySelection(sender) } }
+    open override func moveBackwardAndModifySelection(_ sender: Any?) { steppingBack { super.moveBackwardAndModifySelection(sender) } }
+    open override func moveWordLeftAndModifySelection(_ sender: Any?) { steppingBack { super.moveWordLeftAndModifySelection(sender) } }
+    open override func moveWordBackwardAndModifySelection(_ sender: Any?) { steppingBack { super.moveWordBackwardAndModifySelection(sender) } }
 
     open override func deleteBackward(_ sender: Any?) {
         if !deleteListMarker() {
@@ -481,8 +498,7 @@ extension CardTextView {
             }
             let location = offset(from: beginningOfDocument, to: newValue.start)
             let range = NSRange(location: location, length: offset(from: newValue.start, to: newValue.end))
-            let moved = Self.selection(range, avoidingMarkersIn: text, from: isClicking ? nil : selectedRange)
-            isClicking = false
+            let moved = Self.selection(range, avoidingMarkersIn: text, from: isSteppingBack ? selectedRange : nil)
             guard moved != range, let start = position(from: beginningOfDocument, offset: moved.location),
                   let end = position(from: start, offset: moved.length) else {
                 super.selectedTextRange = newValue
@@ -490,6 +506,13 @@ extension CardTextView {
             }
             super.selectedTextRange = textRange(from: start, to: end)
         }
+    }
+
+    /// the left arrow moves the insertion point backward, which can step back over a list item's marker, see `isSteppingBack`
+    open override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        isSteppingBack = presses.contains { $0.key?.keyCode == .keyboardLeftArrow }
+        defer { isSteppingBack = false }
+        super.pressesBegan(presses, with: event)
     }
 
     open override func deleteBackward() {

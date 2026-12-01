@@ -67,8 +67,10 @@ open class CardTextView: ILTextView {
                                                                     valueOptions: .strongMemory)
     /// the width of the text the columns and tables were laid out in
     private var laidOutWidth: CGFloat = 0
-    /// true while a click or tap sets the selection, which lands in a list item's text rather than stepping over its marker
-    var isClicking = false
+    /// true while a key moves the insertion point backward, e.g. the left arrow, which steps back over a list item's marker
+    /// to the line above. Any other change of the selection lands in the item's text: a click or tap, or one the text view
+    /// makes as it's typed in, e.g. as `- ` becomes a marker, which would otherwise look like a step back, lit:4faaf080
+    var isSteppingBack = false
 
     /// the space around the text of every card, on the Mac and iOS, a TV's cards stay inside its title safe area
     static let margin: CGFloat = 16
@@ -999,8 +1001,6 @@ open class CardTextView: ILTextView {
             return
         }
         else { // and an editable card's click puts the insertion point in the spoiler it reveals
-            isClicking = true // the text view tracks the click until the mouse is up
-            defer { isClicking = false }
             super.mouseDown(with: event)
         }
     }
@@ -1022,11 +1022,7 @@ open class CardTextView: ILTextView {
                isAttachmentLine(at: index) {
                 return false
             }
-            let begins = super.gestureRecognizerShouldBegin(gestureRecognizer)
-            if begins, gestureRecognizer is UITapGestureRecognizer {
-                isClicking = true // until the tap sets the selection
-            }
-            return begins
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         guard let index = characterIndex(at: gestureRecognizer.location(in: self)) else { return false }
         return action(at: index) != nil || anchorLink(at: index) != nil || (revealsSpoilers && spoiler(at: index) != nil)

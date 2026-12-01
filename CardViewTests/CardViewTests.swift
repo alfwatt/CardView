@@ -830,6 +830,26 @@ struct FormatterTests {
         #expect(card.selection == NSRange(location: 8, length: 0))
     }
 
+#if canImport(AppKit)
+    /// A click on a bullet, with the insertion point already at its item's text, stays on the item's line: only a key
+    /// that moves backward, e.g. the left arrow, steps back over the marker to the line above, lit:4faaf080
+    @Test func clickOnBulletStaysOnItsLine() throws {
+        let card = makeCard()
+        card.isEditable = true
+        card.markdown = "above\n\n- one\n- two"
+        let two = (card.storage.string as NSString).range(of: "two").location
+        card.selection = NSRange(location: two, length: 0)
+        card.setSelectedRange(NSRange(location: two - 1, length: 0)) // the click's, on the bullet, with no key event
+        #expect(card.selection == NSRange(location: two, length: 0))
+        card.setSelectedRange(NSRange(location: two - 2, length: 0)) // before the bullet
+        #expect(card.selection == NSRange(location: two, length: 0))
+
+        card.moveLeft(nil) // only a key steps back over the marker, to the end of the line above
+        let one = (card.storage.string as NSString).range(of: "one").location
+        #expect(card.selection == NSRange(location: one + 3, length: 0))
+    }
+#endif
+
     @Test func listNumbers() {
         let card = makeCard()
         card.markdown = "1. one\n2. two"
@@ -927,6 +947,24 @@ struct FormatterTests {
         card.selection = NSRange(location: word.location, length: 0) // right after the marker
         type("w", into: card)
         #expect(card.markdown == "- wonex\n\nafter")
+    }
+
+    /// `- ` typed under a line of text makes the list's first item, with the insertion point in it, not at the end of the
+    /// line above, lit:4faaf080
+    @Test func firstBulletKeepsTheInsertionPoint() throws {
+        let card = editingCard()
+        type("above\n\nafter", into: card) // as in a Lidar section, there's text after the list
+        card.selection = NSRange(location: 6, length: 0) // on the empty line under "above"
+        type("- ", into: card)
+        let marker = try #require(CardTextView.listMarker(at: 6, in: card.storage))
+        #expect(card.selection == NSRange(location: NSMaxRange(marker), length: 0))
+        type("one", into: card)
+        #expect(card.markdown == "above\n\n- one\n\nafter")
+#if canImport(AppKit)
+        card.selection = NSRange(location: NSMaxRange(marker), length: 0)
+        card.moveLeft(nil) // the left arrow still steps back to the line above
+        #expect(card.selection == NSRange(location: 5, length: 0))
+#endif
     }
 
     /// what's typed in the empty paragraph after a rule doesn't take the rule's line or spacing, but the text's style
