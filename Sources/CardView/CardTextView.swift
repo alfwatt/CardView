@@ -1045,21 +1045,29 @@ open class CardTextView: ILTextView {
     // MARK: - Copying
 
 #if canImport(AppKit)
-    /// the selection's plain text is copied without attachment characters, and with line breaks as newlines
+    /// the selection's plain text is copied without attachment characters, and with line breaks as newlines,
+    /// with its Markdown too, which a card converting typed Markdown pastes in its styles, e.g. a body copied
+    /// from a history card, rather than its RTF, lit:d628d658
     open override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
         let written = super.writeSelection(to: pboard, types: types)
         if written, types.contains(where: { $0 == .string || $0.rawValue == "NSStringPboardType" }) { // the text view's own copy uses the legacy name
-            let text = selectedRanges.map { storage.attributedSubstring(from: $0.rangeValue).string }.joined(separator: "\n")
+            let ranges = selectedRanges.map(\.rangeValue)
+            let text = ranges.map { storage.attributedSubstring(from: $0).string }.joined(separator: "\n")
             pboard.setString(CardKeyValueText.plainText(text), forType: .string)
+            let markdownType = NSPasteboard.PasteboardType(Self.markdownPasteboardType)
+            pboard.addTypes([markdownType], owner: nil)
+            pboard.setString(markdown(of: ranges), forType: markdownType)
         }
         return written
     }
 #elseif !os(tvOS)
-    /// the selection's plain text is copied without attachment characters, and with line breaks as newlines
+    /// the selection's plain text is copied without attachment characters, and with line breaks as newlines,
+    /// with its Markdown too, see `writeSelection(to:types:)` on the Mac, lit:d628d658
     open override func copy(_ sender: Any?) {
         super.copy(sender)
         var item = UIPasteboard.general.items.first ?? [:]
         item["public.utf8-plain-text"] = CardKeyValueText.plainText(storage.attributedSubstring(from: selectedRange).string)
+        item[Self.markdownPasteboardType] = markdown(of: [selectedRange])
         UIPasteboard.general.items = [item]
     }
 #endif

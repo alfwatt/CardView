@@ -84,9 +84,10 @@ public extension CardTextView {
         return ranges
     }
 
-    /// restyle the paragraph in the range provided with the attributes of its new block
+    /// restyle the paragraph in the range provided with the attributes of its new block, of the card's storage
+    /// or of text about to go in it, e.g. a pasted paragraph which takes on the one it lands in
     /// @returns the range of the list marker it removed, if it had one
-    private func restyle(_ storage: NSTextStorage, range: NSRange, attributes: [NSAttributedString.Key: Any], block: CardBlock) -> NSRange? {
+    internal func restyle(_ storage: NSMutableAttributedString, range: NSRange, attributes: [NSAttributedString.Key: Any], block: CardBlock) -> NSRange? {
         var marker: NSRange?
         storage.enumerateAttributes(in: range) { runAttributes, runRange, _ in
             if runAttributes[.cardListMarker] != nil {

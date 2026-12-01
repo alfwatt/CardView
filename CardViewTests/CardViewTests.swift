@@ -1007,6 +1007,187 @@ struct FormatterTests {
 
 // MARK: -
 
+/// a card with an undo manager of its own, as an app's window or document gives it
+final class UndoableCard: CardTextView {
+    let undo = UndoManager()
+    override var undoManager: UndoManager? { undo }
+}
+
+/// pasted Markdown is converted as typed Markdown is, lit:d628d658
+@MainActor struct PastedMarkdownTests {
+
+    func editingCard(_ card: CardTextView = makeCard()) -> CardTextView {
+        card.isEditable = true
+        card.convertsTypedMarkdown = true
+        return card
+    }
+
+    /// @returns a private pasteboard, never the general one, with the
+    /// @param markdown and
+    /// @param plain text provided, and the
+    /// @param rtf text provided as RTF, as another app's copy has it
+    func pasteboard(markdown: String? = nil, plain: String? = nil, rtf: String? = nil) -> NSPasteboard {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("CardViewTests.paste"))
+        pasteboard.clearContents()
+        if let markdown {
+            pasteboard.setString(markdown, forType: NSPasteboard.PasteboardType(CardTextView.markdownPasteboardType))
+        }
+        if let plain {
+            pasteboard.setString(plain, forType: .string)
+        }
+        if let rtf {
+            let styled = NSAttributedString(string: rtf, attributes: [.font: NSFont(name: "Times New Roman", size: 30) ?? NSFont.systemFont(ofSize: 30)])
+            pasteboard.setData(styled.rtf(from: NSRange(location: 0, length: styled.length)), forType: .rtf)
+        }
+        return pasteboard
+    }
+
+    /// paste the
+    /// @param markdown provided into the
+    /// @param card at its selection, as Paste does
+    func paste(_ markdown: String, into card: CardTextView) {
+        #expect(card.readSelection(from: pasteboard(plain: markdown)))
+    }
+
+    @Test func intoAnEmptyCard() {
+        let card = editingCard()
+        let markdown = "**bold**, *italic*, `code` and [a link](https://istumbler.net)\n\n# Title\n\n- one\n- two\n\n> quoted\n\n1. first\n\n```swift\nlet a = 1\n```"
+        paste(markdown, into: card)
+        #expect(card.markdown == markdown)
+        #expect(!card.storage.string.contains("**") && !card.storage.string.contains("# "))
+        #expect(card.selection == NSRange(location: card.storage.length, length: 0)) // after it
+    }
+
+    @Test func midLine() {
+        let card = editingCard()
+        card.markdown = "say ."
+        card.selection = NSRange(location: 4, length: 0)
+        paste("> a *quoted* word", into: card) // one paragraph, in the paragraph it lands in
+        #expect(card.markdown == "say a *quoted* word.")
+        card.markdown = "say ."
+        card.selection = NSRange(location: 4, length: 0)
+        paste("# A heading", into: card) // its inline styles only, not a heading's bold
+        #expect(card.markdown == "say A heading.")
+        card.markdown = "say ."
+        card.selection = NSRange(location: 4, length: 0)
+        paste("*first*\n\n## Second\n\n- third", into: card) // the first in the paragraph it lands in, the rest their own
+        #expect(card.markdown == "say *first*\n\n## Second\n\n- third.")
+        card.markdown = "- one\n- two"
+        card.selection = NSRange(location: (card.storage.string as NSString).range(of: "one").location + 3, length: 0)
+        paste("- **more**\n- items", into: card) // the first joins the list item, its marker gone, the rest are items
+        #expect(card.markdown == "- one**more**\n- items\n- two")
+    }
+
+    /// one plain paragraph pasted after `# ` is typed is the heading it began
+    @Test func intoATypedBlock() {
+        let card = editingCard()
+        type("# ", into: card)
+        paste("**Title**", into: card)
+        #expect(card.markdown == "# Title")
+    }
+
+    @Test func literalWhenNotConverting() {
+        let card = makeCard()
+        card.isEditable = true
+        #expect(card.readSelection(from: pasteboard(markdown: "**md**", plain: "# **not** converted")))
+        #expect(card.storage.string == "# **not** converted")
+    }
+
+    @Test func oneUndo() {
+        let card = editingCard(UndoableCard(frame: CGRect(x: 0, y: 0, width: 432, height: 600)))
+        card.fontSize = 12
+        card.allowsUndo = true
+        let undo = (card as! UndoableCard).undo
+        undo.groupsByEvent = false
+        card.markdown = "before"
+        card.selection = NSRange(location: 6, length: 0)
+        let before = NSAttributedString(attributedString: card.storage)
+        undo.beginUndoGrouping()
+        paste("**bold**\n\n- one\n- two\n\n---\n\nafter", into: card)
+        undo.endUndoGrouping()
+        #expect(card.markdown == "before**bold**\n\n- one\n- two\n\n---\n\nafter")
+        undo.undo()
+        #expect(card.storage.isEqual(to: before))
+        undo.redo()
+        #expect(card.markdown == "before**bold**\n\n- one\n- two\n\n---\n\nafter")
+    }
+
+    /// the Markdown type wins over the plain string, and RTF is never read, its styles can't be written as Markdown
+    @Test func markdownTypeWins() {
+        let card = editingCard()
+        #expect(card.readSelection(from: pasteboard(markdown: "**md**", plain: "plain", rtf: "rtf")))
+        #expect(card.markdown == "**md**")
+        let plain = editingCard()
+        #expect(plain.readSelection(from: pasteboard(plain: "**plain**", rtf: "rtf")))
+        #expect(plain.markdown == "**plain**")
+        #expect((plain.storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize == 12) // not the RTF's
+    }
+
+    /// a card's copy writes the selection's Markdown, which another card pastes with its formatting, and its RTF for other apps,
+    /// whether it's editable or not
+    @Test func copiesMarkdown() {
+        let markdown = "# Title\n\n**bold** and `code`\n\n- one\n- two"
+        let card = editingCard()
+        card.markdown = markdown
+        card.selection = NSRange(location: 0, length: card.storage.length)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("CardViewTests.copy"))
+        pasteboard.clearContents()
+        #expect(card.writeSelection(to: pasteboard, types: card.writablePasteboardTypes)) // as Copy does
+        #expect(pasteboard.string(forType: NSPasteboard.PasteboardType(CardTextView.markdownPasteboardType)) == markdown)
+        #expect(pasteboard.data(forType: .rtf) != nil)
+        let other = editingCard()
+        #expect(other.readSelection(from: pasteboard))
+        #expect(other.markdown == markdown)
+
+        let history = makeCard() // isn't editable
+        history.append("**literal** Markdown") // shown as it is, and pasted as it is
+        history.selection = NSRange(location: 0, length: history.storage.length)
+        pasteboard.clearContents()
+        #expect(history.writeSelection(to: pasteboard, types: history.writablePasteboardTypes))
+        #expect(pasteboard.string(forType: .string) == "**literal** Markdown")
+        #expect(pasteboard.data(forType: .rtf) != nil)
+        #expect(pasteboard.string(forType: NSPasteboard.PasteboardType(CardTextView.markdownPasteboardType)) == "\\*\\*literal\\*\\* Markdown")
+        let body = editingCard()
+        #expect(body.readSelection(from: pasteboard))
+        #expect(body.storage.string == "**literal** Markdown")
+    }
+
+    /// a body shown formatted in a card which isn't editable, e.g. a history, is copied and pasted into another body as the
+    /// Markdown it was shown from
+    @Test func copiesAFormattedBody() throws {
+        let source = "**bold** and\n\n- item"
+        let history = makeCard()
+        history.appendKeyValueLine("type", value: "defect", labels: CardKeyValueLabels(labels: [:]), readOnly: true)
+        let start = history.storage.length
+        history.appendMarkdown(source)
+        history.selection = NSRange(location: start, length: history.storage.length - start)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("CardViewTests.copy"))
+        pasteboard.clearContents()
+        #expect(history.writeSelection(to: pasteboard, types: history.writablePasteboardTypes))
+        #expect(pasteboard.string(forType: NSPasteboard.PasteboardType(CardTextView.markdownPasteboardType)) == source)
+        let body = editingCard()
+        #expect(body.readSelection(from: pasteboard))
+        #expect(body.markdown == source)
+    }
+
+    /// key and value lines are copied as `key: value`, not as Markdown's indented code, which their tab would start
+    @Test func copiesKeyValueLines() {
+        let labels = CardKeyValueLabels(labels: ["type": ["label": "Type"]])
+        let history = makeCard()
+        history.useColumns([.right(.fraction(0.3)), .left(.points(8))])
+        history.appendKeyValueLine("type", value: "defect", labels: labels, readOnly: true)
+        history.appendKeyValueLine("body", value: "a *b*\nc", labels: labels, readOnly: true)
+        let all = NSRange(location: 0, length: history.storage.length)
+        #expect(history.markdown(of: [all]) == "Type: defect\n\nbody: a \\*b\\*\\\nc")
+        let body = editingCard()
+        body.pasteMarkdown(history.markdown(of: [all]), plain: nil)
+        #expect(body.storage.string == "Type: defect\nbody: a *b*\u{2028}c")
+        #expect(body.block(at: 0) == .paragraph && body.block(at: body.storage.length - 1) == .paragraph)
+    }
+}
+
+// MARK: -
+
 @MainActor struct AttachmentTests {
 
     @Test func fit() {
