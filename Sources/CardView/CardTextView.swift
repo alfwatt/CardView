@@ -534,6 +534,12 @@ open class CardTextView: ILTextView {
         storage.appendNewline(fontSize: fontSize, paragraph: topStyle)
     }
 
+    /// start a new line, unless the card is empty or already ends with a line break, e.g. a rule's, so a row which
+    /// starts its own line doesn't leave a blank one after a rule or a row which ended its line
+    @objc public func startLine() {
+        storage.startLine(fontSize: fontSize, paragraph: topStyle)
+    }
+
     @discardableResult
     public func appendTab() -> NSAttributedString {
         storage.appendTab(fontSize: fontSize, paragraph: topStyle)
@@ -601,7 +607,8 @@ open class CardTextView: ILTextView {
 
     /// append a rule across the card, in the
     /// @param color provided or the pale text color, at the
-    /// @param width provided, with the card's `ruleMetrics`
+    /// @param width provided, with the card's `ruleMetrics`, in a paragraph of its own ended by its newline,
+    /// so what's appended next starts on the line below it
     @discardableResult
     @objc(appendRuleWithColor:width:)
     public func appendRule(color: ILColor? = nil, width: CGFloat = 1) -> NSAttributedString {

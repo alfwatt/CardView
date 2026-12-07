@@ -328,7 +328,6 @@ func symbol(_ name: String) -> ILImage {
         var copied: Data?
         let header = card.storage.length + 1
         card.appendSection("First", image: ILImage(systemName: "doc"), attributes: card.sectionAttributes { copied = $0 })
-        card.appendNewline()
         card.append("Key\tValue")
         card.appendNewline()
         card.appendSection("Second", image: nil, attributes: card.sectionAttributes { _ in })
@@ -1235,7 +1234,7 @@ final class UndoableCard: CardTextView {
         let card = makeCard()
         card.append("Above")
         card.appendRule()
-        card.append("\nBelow")
+        card.append("Below")
         let manager = try #require(card.textLayoutManager)
         manager.ensureLayout(for: manager.documentRange)
         var lines: [CGRect] = []
@@ -1252,6 +1251,57 @@ final class UndoableCard: CardTextView {
         #expect(lines[1].height < lines[0].height) // shorter than the text's
         #expect(lines[1].height <= 7)
         #expect(rule.minY >= lines[1].minY && rule.maxY <= lines[1].maxY)
+    }
+
+    /// text appended right after a rule or section starts a paragraph of its own, since the rule ends its paragraph:
+    /// in the rule's paragraph it was held to the rule's short line and drawn over the rule
+    @Test(arguments: ["text", "link", "formatted", "attributed", "section text", "section link"])
+    func textAfterRuleHasItsOwnParagraph(_ appended: String) throws {
+        let card = makeCard()
+        card.append("Above")
+        if appended.hasPrefix("section") {
+            card.appendSection("Section")
+        }
+        else {
+            card.appendRule()
+        }
+        switch appended {
+        case "link", "section link": card.appendLink(URL(string: "https://example.com/a/long/path/which/wraps/onto/a/second/line/of/the/card")!)
+        case "formatted": card.appendFormatted(NSNumber(value: 2020))
+        case "attributed": card.appendAttributed(NSAttributedString(string: "Below"))
+        default: card.append("Below")
+        }
+        let text = card.storage.string as NSString
+        let rule = text.range(of: String(Character(.attachmentCharacter)), options: .backwards).location
+        #expect(text.character(at: rule + 1) == 0x0A) // the rule's paragraph ends right after it
+        let gaps = ruleGaps(card)
+        try #require(gaps.count == 1)
+        let standard = CardRuleMetrics.standard(fontSize: 12)
+        #expect(abs(gaps[0].below - standard.below) <= 0.5, "below \(gaps[0].below)")
+    }
+
+    /// a row which starts its own line follows a rule, or a line which has ended, without a blank line between them
+    @Test func startLine() {
+        let card = makeCard()
+        card.startLine()
+        #expect(card.storage.string.isEmpty) // an empty card is at the start of a line
+        card.append("Above")
+        card.appendRule()
+        card.startLine()
+        card.append("Row")
+        card.startLine()
+        card.append("Next")
+        #expect(card.storage.string == "Above\n\u{FFFC}\nRow\nNext")
+    }
+
+    /// an appended rule ends its paragraph with its newline, so the next line follows right below it, without a blank line
+    @Test func ruleEndsItsParagraph() {
+        let card = makeCard()
+        card.append("Above")
+        card.appendRule()
+        #expect(card.storage.string.hasSuffix("\u{FFFC}\n"))
+        card.append("Below")
+        #expect(card.storage.string == "Above\n\u{FFFC}\nBelow")
     }
 
     // MARK: - Rule Metrics
@@ -1275,11 +1325,11 @@ final class UndoableCard: CardTextView {
             case .appended:
                 card.append("Above")
                 card.appendRule()
-                card.append("\nBelow")
+                card.append("Below")
             case .section:
                 card.append("Above")
                 card.appendSection("Section", image: nil, attributes: [:])
-                card.append("\nBelow")
+                card.append("Below")
             case .markdown:
                 card.markdown = "Above\n\n---\n\nBelow"
             case .typed:
@@ -1325,7 +1375,7 @@ final class UndoableCard: CardTextView {
         card.fontSize = size
         card.markdown = "# Title\n\n---\n\n- item"
         card.appendRule(width: 2.5)
-        card.append("\nBelow")
+        card.append("Below")
         let gaps = ruleGaps(card)
         let standard = CardRuleMetrics.standard(fontSize: size)
         try #require(gaps.count == 2)
@@ -1347,7 +1397,7 @@ final class UndoableCard: CardTextView {
         card.appendNewline()
         card.append("Above")
         card.appendRule()
-        card.append("\nBelow")
+        card.append("Below")
         let gap = try #require(ruleGaps(card).first)
         #expect(abs(gap.above - 3) <= 0.5 && abs(gap.below - 3) <= 0.5, "\(gap)")
     }

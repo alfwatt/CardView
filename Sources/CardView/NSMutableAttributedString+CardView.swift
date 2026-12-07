@@ -106,6 +106,16 @@ public extension NSMutableAttributedString {
         append("\n", fontSize: fontSize, paragraph: paragraph)
     }
 
+    /// start a new line, with a newline in the
+    /// @param fontSize and
+    /// @param paragraph style provided, unless the text is empty or already ends with a line break, e.g. a rule's, so a row
+    /// which starts its own line doesn't leave a blank one after a rule or a row which ended its line
+    @objc(startLineWithFontSize:paragraph:)
+    func startLine(fontSize: CGFloat, paragraph: NSParagraphStyle) {
+        guard let last = string.unicodeScalars.last, !"\n\r\u{2028}\u{2029}".unicodeScalars.contains(last) else { return }
+        appendNewline(fontSize: fontSize, paragraph: paragraph)
+    }
+
     @discardableResult
     @objc(appendTabWithFontSize:paragraph:)
     func appendTab(fontSize: CGFloat, paragraph: NSParagraphStyle) -> NSAttributedString {
@@ -117,7 +127,7 @@ public extension NSMutableAttributedString {
     /// append a rule across the card in the
     /// @param color provided, the pale text color by default, at the
     /// @param width provided, with the standard `CardRuleMetrics` of the font size. Each rule is its own paragraph,
-    /// the next line follows right below it, without a blank line
+    /// ended by its newline, the next line follows right below it, without a blank line
     @discardableResult
     @objc(appendRuleWithColor:width:fontSize:paragraph:)
     func appendRule(color: ILColor? = nil, width: CGFloat = 1, fontSize: CGFloat, paragraph: NSParagraphStyle) -> NSAttributedString {
@@ -128,8 +138,9 @@ public extension NSMutableAttributedString {
     /// @param color provided, the pale text color by default, at the
     /// @param width provided, with the gaps of the
     /// @param metrics provided, or the standard ones of the font size, from the paragraph above it,
-    /// and to text appended after it in the same paragraph style. Each rule is its own paragraph,
-    /// the next line follows right below it, without a blank line
+    /// and to text appended after it in the same paragraph style. Each rule is its own paragraph, ended by its newline,
+    /// so what's appended next starts on the line right below it, without a blank line: in the rule's paragraph it would
+    /// be held to the rule's short line, and drawn over it
     @discardableResult
     func appendRule(color: ILColor? = nil, width: CGFloat = 1, fontSize: CGFloat, paragraph: NSParagraphStyle,
                     metrics: CardRuleMetrics? = nil) -> NSAttributedString {
@@ -138,7 +149,8 @@ public extension NSMutableAttributedString {
         rule.textStyle = paragraph
         let start = length
         appendAttachment(rule, fontSize: fontSize, paragraph: paragraph)
-        fitRule(at: start, metrics: metrics ?? .standard(fontSize: fontSize))
+        appendNewline(fontSize: fontSize, paragraph: paragraph)
+        fitRule(at: start, metrics: metrics ?? .standard(fontSize: fontSize)) // the rule and its newline
         return attributedSubstring(from: NSRange(location: start, length: length - start))
     }
 
