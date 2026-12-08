@@ -63,9 +63,18 @@ open class CardAttachment: NSTextAttachment, @unchecked Sendable {
         return CGSize(width: width, height: (size.height * (width / size.width)).rounded())
     }
 
-    /// the width left in the line fragment, after the position of the attachment
-    static func lineWidth(_ fragment: CGRect, position: CGPoint, container: NSTextContainer?) -> CGFloat {
-        max(1, fragment.width - position.x)
+    /// the width left in the line fragment, after the position of the attachment, and inside the indents of its
+    /// @param paragraph style: UIKit's TextKit 2 proposes the container's full width with the position past the head indent,
+    /// leaving out the tail indent, where AppKit's proposes the width between the indents
+    static func lineWidth(_ fragment: CGRect, position: CGPoint, container: NSTextContainer?, paragraph: NSParagraphStyle? = nil) -> CGFloat {
+        var width = fragment.width - position.x
+        if let container, let paragraph, container.size.width > 0, container.size.width < CGFloat.greatestFiniteMagnitude {
+            let line = container.size.width - (container.lineFragmentPadding * 2)
+            let trailing = paragraph.tailIndent > 0 ? paragraph.tailIndent : line + paragraph.tailIndent // from the leading edge
+            let leading = max(position.x, min(paragraph.firstLineHeadIndent, paragraph.headIndent))
+            width = min(width, trailing - leading)
+        }
+        return max(1, width)
     }
 
     // MARK: - Layout
@@ -127,7 +136,8 @@ final class CardAttachmentViewProvider: NSTextAttachmentViewProvider {
 #else
         let font = attributes[.font] as? ILFont
 #endif
-        let width = CardAttachment.lineWidth(proposedLineFragment, position: position, container: textContainer)
+        let width = CardAttachment.lineWidth(proposedLineFragment, position: position, container: textContainer,
+                                             paragraph: attributes[.paragraphStyle] as? NSParagraphStyle)
         return MainActor.assumeIsolated {
             if provider.view == nil {
                 provider.loadView()

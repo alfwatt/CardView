@@ -1304,6 +1304,36 @@ final class UndoableCard: CardTextView {
         #expect(card.storage.string == "Above\n\u{FFFC}\nBelow")
     }
 
+    /// a rule runs between its paragraph's indents, whatever its alignment, as text in that paragraph does
+    @Test(arguments: [NSTextAlignment.natural, .center])
+    func ruleKeepsIndents(_ alignment: NSTextAlignment) throws {
+        let card = makeCard()
+        let style = NSMutableParagraphStyle()
+        style.alignment = alignment
+        style.firstLineHeadIndent = 50
+        style.headIndent = 50
+        style.tailIndent = -40 // from the trailing edge
+        card.push(style)
+        card.append("Above")
+        card.appendRule()
+        card.popStyle()
+        let manager = try #require(card.textLayoutManager)
+        let container = try #require(manager.textContainer)
+        manager.ensureLayout(for: manager.documentRange)
+        var rule: CGRect?
+        manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { fragment in
+            for provider in fragment.textAttachmentViewProviders where provider.textAttachment is CardRuleAttachment {
+                let origin = fragment.layoutFragmentFrame.origin
+                rule = fragment.frameForTextAttachment(at: provider.location).offsetBy(dx: origin.x, dy: origin.y)
+            }
+            return true
+        }
+        let frame = try #require(rule)
+        let padding = container.lineFragmentPadding
+        #expect(abs(frame.minX - (padding + 50)) <= 0.5, "starts at \(frame.minX)")
+        #expect(abs(frame.maxX - (container.size.width - padding - 40)) <= 0.5, "ends at \(frame.maxX) of \(container.size.width)")
+    }
+
     // MARK: - Rule Metrics
 
     /// the gaps between rules and the text around them, measured in the card as TextKit lays it out at 12 points,
