@@ -1022,17 +1022,37 @@ open class CardTextView: ILTextView {
         return offset(from: beginningOfDocument, to: position)
     }
 
+    /// @returns the URL a tap at the
+    /// @param index provided, or the character before it, opens in a card that isn't being edited: a link's,
+    /// other than a `#name` link to an anchor
+    func tappedLink(at index: Int) -> URL? {
+#if os(tvOS)
+        return nil // a TV can't open links
+#else
+        guard !isEditable else { return nil } // a tap in an edited card puts the insertion point in the link
+        let storage = storage
+        for location in [index, index - 1] where location >= 0 && location < storage.length {
+            let link = storage.attribute(.link, at: location, effectiveRange: nil)
+            guard let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else { continue }
+            return url.relativeString.hasPrefix("#") ? nil : url
+        }
+        return nil
+#endif
+    }
+
     open override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === actionTap else {
-            // the text view's own taps don't move the selection to a rule or a toolbar
+            // the text view's own taps don't move the selection to a rule or a toolbar, or select a link's text,
+            // which the action tap opens: UIKit's own link tap selected the text instead
             if gestureRecognizer is UITapGestureRecognizer, let index = characterIndex(at: gestureRecognizer.location(in: self)),
-               isAttachmentLine(at: index) {
+               isAttachmentLine(at: index) || tappedLink(at: index) != nil {
                 return false
             }
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         guard let index = characterIndex(at: gestureRecognizer.location(in: self)) else { return false }
-        return action(at: index) != nil || anchorLink(at: index) != nil || (revealsSpoilers && spoiler(at: index) != nil)
+        return action(at: index) != nil || anchorLink(at: index) != nil || tappedLink(at: index) != nil
+            || (revealsSpoilers && spoiler(at: index) != nil)
     }
 
     @objc private func onActionTap(_ tap: UITapGestureRecognizer) {
@@ -1042,6 +1062,9 @@ open class CardTextView: ILTextView {
         }
         else if let anchor = anchorLink(at: index) {
             scrollToAnchor(anchor)
+        }
+        else if let url = tappedLink(at: index) {
+            UIApplication.shared.open(url)
         }
         else {
             toggleSpoiler(at: index)
