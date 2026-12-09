@@ -21,16 +21,21 @@ public extension CardTextView {
     /// @param value to the card, labeled and formatted as the
     /// @param labels describe the key, after the
     /// @param prefix and with the
-    /// @param separator provided between them, followed by a newline. Nothing is appended if there's no value
+    /// @param separator provided between them, and the
+    /// @param note if there is one in gray after the value, e.g. "(never copied)", followed by a newline. Nothing is
+    /// appended if there's no value
     @discardableResult
     func appendKeyValue(_ key: String, value: Any?, labels: KeyValueFormatter, prefix: String = "\t",
-                        separator: String = "\t") -> NSAttributedString? {
+                        separator: String = "\t", note: String? = nil) -> NSAttributedString? {
         guard let value else { return nil }
         let start = storage.length
         append(prefix)
         append(labels.label(forKey: key), style: .strong)
         append(separator)
         appendAttributed(labels.formatted(value, forKey: key, attributes: attributes(.text)))
+        if let note, !note.isEmpty {
+            append(" (\(note))", style: .gray)
+        }
         appendNewline()
         return storage.attributedSubstring(from: NSRange(location: start, length: storage.length - start))
     }

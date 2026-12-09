@@ -1589,6 +1589,16 @@ final class UndoableCard: CardTextView {
         #expect(card.storage.string == "\tSize\t2.5\u{202F}kB\n")
     }
 
+    @Test func appendKeyValueWithANote() {
+        let card = makeCard()
+        card.appendKeyValue("size", value: NSNumber(value: 2_500), labels: labels, note: "never copied")
+        card.appendKeyValue("size", value: NSNumber(value: 2_500), labels: labels, note: "")
+        #expect(card.storage.string == "\tSize\t2.5\u{202F}kB (never copied)\n\tSize\t2.5\u{202F}kB\n")
+        let note = (card.storage.string as NSString).range(of: "(never copied)")
+        let gray = card.storage.attribute(.foregroundColor, at: note.location, effectiveRange: nil) as? ILColor
+        #expect(gray != nil && gray != card.storage.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? ILColor)
+    }
+
     // MARK: - Editors
 
     @Test func choices() {
