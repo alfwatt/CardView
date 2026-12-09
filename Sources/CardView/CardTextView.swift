@@ -131,8 +131,9 @@ open class CardTextView: ILTextView {
 #endif
     }
 
-    /// remove all content from the card, the styles on the stack are kept
+    /// remove all content from the card, the styles on the stack are kept, cancelling the work on its promises
     public func clearCard() {
+        cancelPromises()
         storage.setAttributedString(NSAttributedString())
         actions.removeAll()
         highlightedAnchor = nil
@@ -1179,6 +1180,39 @@ open class CardTextView: ILTextView {
         promised[.cardPromise] = promise.uuidString
         storage.append(NSAttributedString(string: "…", attributes: promised))
         return promise
+    }
+
+    /// the tasks fulfilling the card's promises, by an ID of their own, which `cancelPromises()` cancels
+    private var promiseTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// is any work on the card's promises still running?
+    public var isFulfillingPromises: Bool {
+        !promiseTasks.isEmpty
+    }
+
+    /// run the
+    /// @param work that fulfills the card's promises, in a task the card keeps until it's done, so closing or clearing
+    /// the card cancels it, see `cancelPromises()`. The work runs on the main actor: it does its slow parts in async
+    /// functions that aren't isolated to an actor, which run in the background as child tasks and see the cancellation,
+    /// rather than in `Task.detached`, which doesn't
+    @discardableResult
+    public func fulfillPromises(priority: TaskPriority? = nil, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let id = UUID()
+        let task = Task(priority: priority) { [weak self] in
+            await work()
+            self?.promiseTasks[id] = nil
+        }
+        promiseTasks[id] = task
+        return task
+    }
+
+    /// cancel the work on the card's promises, when it's closed or cleared, so it stops reading, fetching and
+    /// computing what the card would no longer show
+    public func cancelPromises() {
+        for task in promiseTasks.values {
+            task.cancel()
+        }
+        promiseTasks.removeAll()
     }
 
     /// fulfill a

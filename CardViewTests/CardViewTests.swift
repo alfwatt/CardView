@@ -266,6 +266,44 @@ func symbol(_ name: String) -> ILImage {
         #expect(card.storage.string == "Again")
     }
 
+    @Test func promiseWorkFinishesAndIsForgotten() async {
+        let card = makeCard()
+        let promise = card.appendPromise()
+        await card.fulfillPromises {
+            card.fulfill(promise, with: NSAttributedString(string: "Done"))
+        }.value
+        #expect(card.storage.string == "Done")
+        #expect(!card.isFulfillingPromises)
+    }
+
+    @Test func cancellingPromisesCancelsTheirWork() async {
+        let card = makeCard()
+        let promise = card.appendPromise()
+        let task = card.fulfillPromises {
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled {
+                card.fulfill(promise, with: NSAttributedString(string: "Too late"))
+            }
+        }
+        #expect(card.isFulfillingPromises)
+        card.cancelPromises()
+        await task.value
+        #expect(task.isCancelled)
+        #expect(card.storage.string == "…")
+        #expect(!card.isFulfillingPromises)
+    }
+
+    @Test func clearingTheCardCancelsItsPromises() async {
+        let card = makeCard()
+        _ = card.appendPromise()
+        let task = card.fulfillPromises {
+            try? await Task.sleep(for: .seconds(10))
+        }
+        card.clearCard()
+        await task.value
+        #expect(task.isCancelled)
+    }
+
     @Test func multiplePromises() {
         let card = makeCard()
         let first = card.appendPromise()
