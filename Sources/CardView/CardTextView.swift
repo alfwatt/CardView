@@ -993,6 +993,24 @@ open class CardTextView: ILTextView {
         return string.substring(with: NSRange(location: start, length: contentsEnd - start)).unicodeScalars.allSatisfy { $0 == "\u{FFFC}" } // NSTextAttachment.character
     }
 
+    /// @returns the URL a click or tap at the
+    /// @param index provided, or the character before it, opens in a card that isn't being edited: a link's,
+    /// other than a `#name` link to an anchor
+    func tappedLink(at index: Int) -> URL? {
+#if os(tvOS)
+        return nil // a TV can't open links
+#else
+        guard !isEditable else { return nil } // a click or tap in an edited card puts the insertion point in the link
+        let storage = storage
+        for location in [index, index - 1] where location >= 0 && location < storage.length {
+            let link = storage.attribute(.link, at: location, effectiveRange: nil)
+            guard let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else { continue }
+            return url.relativeString.hasPrefix("#") ? nil : url
+        }
+        return nil
+#endif
+    }
+
 #if canImport(AppKit)
     open override func mouseDown(with event: NSEvent) {
         let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
@@ -1004,6 +1022,11 @@ open class CardTextView: ILTextView {
         }
         else if let anchor = anchorLink(at: index) {
             scrollToAnchor(anchor)
+        }
+        else if let url = tappedLink(at: index) {
+            // the text view's own link tracking only put the insertion point in the link; this asks the delegate, then
+            // opens it with the workspace, as a link's click does
+            clicked(onLink: url, at: index)
         }
         else if toggleSpoiler(at: index), !isEditable {
             return
@@ -1021,24 +1044,6 @@ open class CardTextView: ILTextView {
     private func characterIndex(at point: CGPoint) -> Int? {
         guard let position = closestPosition(to: point) else { return nil }
         return offset(from: beginningOfDocument, to: position)
-    }
-
-    /// @returns the URL a tap at the
-    /// @param index provided, or the character before it, opens in a card that isn't being edited: a link's,
-    /// other than a `#name` link to an anchor
-    func tappedLink(at index: Int) -> URL? {
-#if os(tvOS)
-        return nil // a TV can't open links
-#else
-        guard !isEditable else { return nil } // a tap in an edited card puts the insertion point in the link
-        let storage = storage
-        for location in [index, index - 1] where location >= 0 && location < storage.length {
-            let link = storage.attribute(.link, at: location, effectiveRange: nil)
-            guard let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:)) else { continue }
-            return url.relativeString.hasPrefix("#") ? nil : url
-        }
-        return nil
-#endif
     }
 
     open override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
