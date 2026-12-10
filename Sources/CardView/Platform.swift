@@ -30,11 +30,12 @@ enum CardColor {
 // MARK: - Fonts
 
 extension ILFont {
-    /// the size of a card's body text, the system's font size, a TV's cards are read from across the room
+    /// the size of a card's body text, the system's body text style, as it is now: on iOS and visionOS it follows the
+    /// user's text size, Dynamic Type; a TV's cards are read from across the room
 #if os(tvOS)
     public static let cardBodySize: CGFloat = 24
 #else
-    public static let cardBodySize: CGFloat = ILFont.systemFontSize
+    public static var cardBodySize: CGFloat { ILFont.preferredFont(forTextStyle: .body).pointSize }
 #endif
 
     static func cardFont(size: CGFloat, bold: Bool = false, italic: Bool = false, monospace: Bool = false) -> ILFont {

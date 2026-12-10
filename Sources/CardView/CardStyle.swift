@@ -117,6 +117,9 @@ public enum CardTableAlignment: Hashable, Sendable {
 // MARK: -
 
 public extension NSAttributedString.Key {
+    /// the card's `fontSize` the text's fonts, indents, spacing and tab stops are for, a `CGFloat`, which they're scaled from
+    /// when the card's `fontSize` changes, so the text needn't be made again at the new size
+    static let cardBaseSize = NSAttributedString.Key("CardBaseSize")
     /// the `CardBlock` of the paragraph the text is in
     static let cardBlock = NSAttributedString.Key("CardBlock")
     /// marks a list item's marker, the bullet or number before its first tab, it isn't written out as Markdown

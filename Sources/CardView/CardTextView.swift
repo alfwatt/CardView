@@ -42,8 +42,15 @@ public enum CardWidth: Hashable, Sendable {
 @objcMembers
 open class CardTextView: ILTextView {
 
-    /// the size of the card's body text, headers are larger
-    public var fontSize: CGFloat = ILFont.cardBodySize
+    /// the size of the card's body text, headers are larger; changing it scales the card's text, as it is, to the new
+    /// size, see `NSAttributedString.Key.cardBaseSize`
+    public var fontSize: CGFloat = ILFont.cardBodySize {
+        didSet {
+            if fontSize != oldValue, fontSize > 0, oldValue > 0 {
+                scaleText(untaggedSize: oldValue, from: oldValue)
+            }
+        }
+    }
 
     /// the gaps above and below the card's rules, those appended, inserted, typed or read from Markdown after it's set,
     /// nil for the standard ones of its font size
@@ -178,16 +185,141 @@ open class CardTextView: ILTextView {
     }
 
     open override func layout() {
+        sizeNewText()
         fitKeys() // before the text is laid out, an edit after it leaves the viewport blank until the next layout
         super.layout()
     }
 #else
     open override func layoutSubviews() {
         layoutWidth()
+        sizeNewText()
         fitKeys()
         super.layoutSubviews()
     }
 #endif
+
+    // MARK: - Scaling
+
+    /// set while the text's scaled, whose edits don't need sizing again
+    private var scalingText = false
+    /// the text's been edited since it was last sized, see `sizeNewText()`
+    private var textNeedsSizing = false
+
+    /// a paragraph style scaled by a ratio, the scaled styles of a pass are shared, as the styles they're made from are
+    private struct ScaledStyle: Hashable {
+        let style: NSParagraphStyle
+        let ratio: CGFloat
+    }
+
+    /// tag the text added since the last layout, appended, typed, pasted or put back by undo, with the card's font size,
+    /// the size it's made at, and scale any that's tagged with another, e.g. pasted from another card
+    private func sizeNewText() {
+        guard textNeedsSizing else { return }
+        scaleText(untaggedSize: fontSize, from: nil)
+    }
+
+    /// scale the card's text to its `fontSize`, each run from the size it's tagged with, see `cardBaseSize`, or from the
+    /// @param untaggedSize provided, then, when the font size changed
+    /// @param from the previous size, the styles of what's appended and typed next
+    private func scaleText(untaggedSize: CGFloat, from previous: CGFloat?) {
+        textNeedsSizing = false
+        scalingText = true
+        defer { scalingText = false }
+        let storage = storage
+        var styles: [ScaledStyle: NSParagraphStyle] = [:]
+        var runs: [(range: NSRange, base: CGFloat?)] = []
+        storage.enumerateAttribute(.cardBaseSize, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            let base = value as? CGFloat
+            if base != fontSize { runs.append((range, base)) }
+        }
+        if !runs.isEmpty {
+            storage.beginEditing()
+            for run in runs {
+                let base = run.base ?? untaggedSize
+                if base != fontSize, base > 0 {
+                    let ratio = fontSize / base
+                    storage.enumerateAttributes(in: run.range) { attributes, range, _ in
+                        storage.addAttributes(scaled(attributes, by: ratio, styles: &styles), range: range)
+                    }
+                }
+                storage.addAttribute(.cardBaseSize, value: fontSize, range: run.range)
+            }
+            storage.endEditing()
+            setKeysNeedFitting() // the keys' widths changed with their fonts
+        }
+        guard let previous else { return }
+        let ratio = fontSize / previous
+        styleStack = styleStack.map { scaled($0, by: ratio, block: nil, styles: &styles) }
+        ruleMetrics = ruleMetrics.map { CardRuleMetrics(above: ($0.above * ratio).rounded(), below: ($0.below * ratio).rounded()) }
+        var typing = typingAttributes
+        let typingBase = typing[.cardBaseSize] as? CGFloat ?? previous
+        if typingBase != fontSize, typingBase > 0 {
+            typing.merge(scaled(typing, by: fontSize / typingBase, styles: &styles)) { $1 }
+        }
+        typing[.cardBaseSize] = fontSize
+        typingAttributes = typing
+    }
+
+    /// @returns the size dependent ones of the
+    /// @param attributes provided, scaled by the
+    /// @param ratio provided: the font, the paragraph style, the baseline offset and kerning, and an image's widest
+    private func scaled(_ attributes: [NSAttributedString.Key: Any], by ratio: CGFloat,
+                        styles: inout [ScaledStyle: NSParagraphStyle]) -> [NSAttributedString.Key: Any] {
+        var scaled: [NSAttributedString.Key: Any] = [:]
+        if let font = attributes[.font] as? ILFont {
+            scaled[.font] = font.cardScaled(by: ratio)
+        }
+        if let graph = attributes[.paragraphStyle] as? NSParagraphStyle {
+            scaled[.paragraphStyle] = self.scaled(graph, by: ratio, block: attributes[.cardBlock] as? CardBlock, styles: &styles)
+        }
+        if let offset = attributes[.baselineOffset] as? CGFloat, offset != 0 {
+            scaled[.baselineOffset] = offset * ratio
+        }
+        if let kern = attributes[.kern] as? CGFloat, kern != 0 {
+            scaled[.kern] = kern * ratio
+        }
+        if let image = attributes[.attachment] as? CardImageAttachment, let maxWidth = image.maxWidth {
+            image.maxWidth = maxWidth * ratio
+        }
+        return scaled
+    }
+
+    /// @returns the
+    /// @param graph paragraph style provided, its indents, spacing and tab stops scaled by the
+    /// @param ratio provided: the card's columns made again with their widths in points scaled, a table row's laid
+    /// out again across the card, at most one new style for each style and ratio in
+    /// @param styles scaled so far
+    private func scaled(_ graph: NSParagraphStyle, by ratio: CGFloat, block: CardBlock?,
+                        styles: inout [ScaledStyle: NSParagraphStyle]) -> NSParagraphStyle {
+        let key = ScaledStyle(style: graph, ratio: ratio)
+        if let done = styles[key] { return done }
+        let result: NSParagraphStyle
+        if let boxes = columnStyles.object(forKey: graph) as? [CardColumnBox] { // the card's columns, or keys broken from them
+            let columns = boxes.map { $0.column.scaled(by: ratio) }
+            let joined = paragraphStyle(columns: columns)
+            result = graph.tabStops.isEmpty ? brokenStyle(columns, from: joined) : joined
+        }
+        else {
+            let style = graph.mutableCopy() as! NSMutableParagraphStyle
+            style.firstLineHeadIndent *= ratio
+            style.headIndent *= ratio
+            style.tailIndent *= ratio
+            style.lineSpacing *= ratio
+            style.paragraphSpacing = (style.paragraphSpacing * ratio).rounded() // whole points, as they're made
+            style.paragraphSpacingBefore = (style.paragraphSpacingBefore * ratio).rounded()
+            style.minimumLineHeight = (style.minimumLineHeight * ratio).rounded()
+            style.maximumLineHeight = (style.maximumLineHeight * ratio).rounded()
+            style.defaultTabInterval *= ratio
+            style.tabStops = graph.tabStops.map { NSTextTab(textAlignment: $0.alignment, location: $0.location * ratio, options: $0.options) }
+            if case .tableRow(_, let alignments)? = block, textWidth > 0 { // its columns are fractions of the card's width
+                result = CardMarkdown.tableStyle(alignments, width: textWidth, paragraph: style)
+            } else {
+                result = style
+            }
+        }
+        styles[key] = result
+        return result
+    }
 
     // MARK: - Keys
 
@@ -197,6 +329,9 @@ open class CardTextView: ILTextView {
     private var fittingKeys = false
 
     @objc private func storageDidEdit(_ note: Notification) {
+        if !scalingText, let edited = note.object as? NSTextStorage, edited === textStorage {
+            textNeedsSizing = true // new text's tagged with its size at the next layout, or scaled if it's for another
+        }
         guard !fittingKeys, let edited = note.object as? NSTextStorage, edited === textStorage, edited.editedMask.contains(.editedCharacters) else { return }
         setKeysNeedFitting()
     }
@@ -1296,5 +1431,29 @@ final class CardColumnBox: NSObject {
 
     init(_ column: CardColumn) {
         self.column = column
+    }
+}
+
+extension CardColumn {
+    /// the column with its width in points scaled by the
+    /// @param ratio provided, a fraction of the card's width is the same fraction
+    func scaled(by ratio: CGFloat) -> CardColumn {
+        switch self {
+        case .left(.points(let points)): .left(.points(points * ratio))
+        case .right(.points(let points)): .right(.points(points * ratio))
+        case .left(.fraction), .right(.fraction): self
+        }
+    }
+}
+
+extension ILFont {
+    /// the font, its family, weight and traits, at its size scaled by the
+    /// @param ratio provided
+    func cardScaled(by ratio: CGFloat) -> ILFont {
+#if canImport(AppKit)
+        NSFont(descriptor: fontDescriptor, size: pointSize * ratio) ?? self
+#else
+        UIFont(descriptor: fontDescriptor, size: pointSize * ratio)
+#endif
     }
 }
