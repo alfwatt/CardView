@@ -1917,7 +1917,7 @@ final class UndoableCard: CardTextView {
         card.appendKeyValueLine("other", value: "b", labels: labels)
         let choices = [CardChoice(value: "a"), CardChoice(value: "b")]
         let marked = CardDropDowns.Item(location: 7, choices: choices, current: "a", tint: .blue, mark: .red) { _ in }
-        #expect(marked.symbol == "chevron.down.circle")
+        #expect(marked.symbol == "chevron.down") // a plain chevron, the default
         #expect(marked.tint == .blue && marked.mark == .red)
         #expect(CardDropDowns.Item(location: 7, choices: choices, current: "a") { _ in }.mark == nil)
 

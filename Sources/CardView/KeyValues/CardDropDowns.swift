@@ -36,6 +36,9 @@ public final class CardDropDowns {
             case before
             /// at `x` in the text container, on the line of `location`, e.g. in the column of the other drop-downs on an empty line
             case column(CGFloat)
+            /// centred in the gap after a `.keyValue` line's key column, in the column of the controls before its values, or
+            /// at the leading edge when the card's lines are stacked, as it's laid out, e.g. on an empty line for a new key
+            case keyGap
         }
 
         public let location: Int
@@ -60,7 +63,7 @@ public final class CardDropDowns {
         public let choose: @MainActor (String) -> Void
 
         public init(location: Int, placement: Placement = .after, choices: [CardChoice], current: String,
-                    actions: [Action] = [], symbol: String = "chevron.down.circle", tint: ILColor? = nil, mark: ILColor? = nil,
+                    actions: [Action] = [], symbol: String = "chevron.down", tint: ILColor? = nil, mark: ILColor? = nil,
                     primary: (@MainActor () -> Void)? = nil, help: String? = nil, selected: Set<String>? = nil,
                     choose: @escaping @MainActor (String) -> Void) {
             self.location = location
@@ -85,6 +88,12 @@ public final class CardDropDowns {
 
     /// the space between a drop-down and its value
     public static let spacing: CGFloat = 4
+#if canImport(AppKit)
+    /// the color of a button's symbol unless its item has its own, the secondary text's, so they stand out in light and dark
+    public static let tint: ILColor = .secondaryLabelColor
+#else
+    public static let tint: ILColor = .secondaryLabel
+#endif
 
     /// the size of a drop-down button
 #if canImport(AppKit)
@@ -98,6 +107,8 @@ public final class CardDropDowns {
     private var items: [Item] = []
     private weak var card: CardTextView?
     private var frameObserver: NSObjectProtocol?
+    /// observe the card's key value lines being laid out again, and its key column's drag
+    private var keyObservers: [NSObjectProtocol] = []
 #if canImport(AppKit)
     private var trampolines: [ButtonTrampoline] = []
 #endif
@@ -108,6 +119,7 @@ public final class CardDropDowns {
         if let frameObserver {
             NotificationCenter.default.removeObserver(frameObserver)
         }
+        keyObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
     /// show the drop-downs of the
@@ -120,6 +132,7 @@ public final class CardDropDowns {
             observeFrame(of: card)
         }
         self.items = items
+        card.controlLocations = items.map(\.location) // its stacked lines keep the room for them
         while buttons.count > items.count {
             buttons.removeLast().removeFromSuperview()
         }
@@ -154,13 +167,24 @@ public final class CardDropDowns {
             }
             guard !rect.isNull else { continue }
             let before = rect.minX - Self.spacing - Self.size.width
+            // a control on a `.keyValue` line goes in its key's gap, or at the leading edge when the lines are stacked
+            let keyGap = card.keyValueControlX(at: item.location, width: Self.size.width, spacing: Self.spacing)
             let x = switch item.placement {
             case .after: rect.maxX + Self.spacing
+            case .before where keyGap != nil: keyGap?.x ?? before // centred in the gap, or at the edge when stacked
             case .before: before >= 0 ? before : rect.maxX + Self.spacing // no room before, e.g. a value under its key
             case .column(let x): x
+            case .keyGap: keyGap?.x ?? rect.maxX + Self.spacing
             }
             button.frame = CGRect(x: (origin.x + x).rounded(), y: (origin.y + rect.midY - Self.size.height / 2).rounded(),
                                   width: Self.size.width, height: Self.size.height)
+        }
+    }
+
+    /// show or hide the buttons, e.g. while the card's key column's dragged, which they don't follow
+    private func setButtonsHidden(_ hidden: Bool) {
+        for button in buttons {
+            button.isHidden = hidden
         }
     }
 
@@ -168,6 +192,22 @@ public final class CardDropDowns {
         if let frameObserver {
             NotificationCenter.default.removeObserver(frameObserver)
         }
+        keyObservers.forEach(NotificationCenter.default.removeObserver)
+        let center = NotificationCenter.default
+        keyObservers = [
+            center.addObserver(forName: CardTextView.keyValueLinesDidChange, object: card, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.layout() }
+            },
+            center.addObserver(forName: CardTextView.keyColumnDragWillBegin, object: card, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.setButtonsHidden(true) }
+            },
+            center.addObserver(forName: CardTextView.keyColumnDragDidEnd, object: card, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.layout()
+                    self?.setButtonsHidden(false)
+                }
+            },
+        ]
 #if canImport(AppKit)
         card.postsFrameChangedNotifications = true
         frameObserver = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: card, queue: .main) { [weak self] _ in
@@ -204,10 +244,11 @@ public final class CardDropDowns {
         popUp.removeAllItems()
         popUp.primary = item.primary
         popUp.toolTip = item.help
-        popUp.contentTintColor = item.tint
+        let tint = item.tint ?? Self.tint
+        popUp.contentTintColor = tint
         let title = NSMenuItem(title: "", action: nil, keyEquivalent: "") // a pull down's first item is its button
         var image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: item.help ?? "Choices")
-        if let tint = item.tint {
+        if let tint = item.tint { // otherwise a template image, in the button's tint
             image = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [tint]))
         }
         if let mark = item.mark, let symbol = image {
@@ -266,7 +307,7 @@ public final class CardDropDowns {
         guard let button = button as? CardDropDownButton else { return }
         let choose = item.choose
         button.setImage(UIImage(systemName: item.symbol), for: .normal)
-        button.tintColor = item.tint
+        button.tintColor = item.tint ?? Self.tint
         button.mark = item.mark
         button.accessibilityLabel = item.help
         let choices = UIMenu(options: .displayInline, children: item.choices.map { choice in

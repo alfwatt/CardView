@@ -34,6 +34,21 @@ public enum CardWidth: Hashable, Sendable {
     case fraction(CGFloat)
 }
 
+/// How a card lays out the lines in its columns
+public enum CardColumnLayout: Hashable, Sendable {
+    /// as a table: its values wrap down the last column, at any character, and in a card that isn't edited, a key and its
+    /// value are broken onto lines of their own when either column gets too narrow
+    case table
+    /// keys and values, `\tkey\tvalue`: the key's column is a fixed width, a key wider than it truncated in the middle.
+    /// In a card at least `stackingRatio` times as wide as the key's column, the key is right aligned in it, then the gap
+    /// after it, for a control, e.g. a drop-down, then the value, left aligned, wrapping across the card at words. In a
+    /// narrower card, the key's on its own line from the card's leading edge, and the value's on the next, after its control
+    /// at the leading edge when the line has one, see `controlLocations`, otherwise from the leading edge, then half an
+    /// empty line before the next key. The card gets no narrower than `narrowestRatio` times the key column.
+    /// The text doesn't change, the card shows it so, see `shownParagraph(_:)`, whether it's edited or not
+    case keyValue
+}
+
 // MARK: -
 
 /// A good looking text view for cards of styled text, with columns, rules, images, buttons and embedded views,
@@ -70,8 +85,8 @@ open class CardTextView: ILTextView {
     private var styleStack: [NSParagraphStyle] = []
     /// the columns of each paragraph style made from them, so they're laid out again when the card is resized, by equal styles,
     /// not the same one, the text storage swaps a style for an equal one another text already has
-    private let columnStyles = NSMapTable<NSParagraphStyle, NSArray>(keyOptions: [.strongMemory, .objectPersonality],
-                                                                    valueOptions: .strongMemory)
+    private let columnStyles = NSMapTable<NSParagraphStyle, CardColumnsBox>(keyOptions: [.strongMemory, .objectPersonality],
+                                                                            valueOptions: .strongMemory)
     /// the width of the text the columns and tables were laid out in
     private var laidOutWidth: CGFloat = 0
     /// true while a key moves the insertion point backward, e.g. the left arrow, which steps back over a list item's marker
@@ -79,11 +94,44 @@ open class CardTextView: ILTextView {
     /// makes as it's typed in, e.g. as `- ` becomes a marker, which would otherwise look like a step back, lit:4faaf080
     var isSteppingBack = false
 
-    /// the space around the text of every card, on the Mac and iOS, a TV's cards stay inside its title safe area
-    static let margin: CGFloat = 16
+    /// the space around the text of every card, on the Mac and iOS, unless it's given its own `margin`; a TV's cards stay
+    /// inside its title safe area
+    public static let defaultMargin: CGFloat = 16
+
+    /// the space around the card's text, on the Mac and iOS, `defaultMargin` unless it's set
+    public var margin: CGFloat = CardTextView.defaultMargin {
+        didSet {
+            if margin != oldValue { applyMargin() }
+        }
+    }
+
+    /// inset the card's text by its `margin`, on the Mac and iOS
+    private func applyMargin() {
+#if canImport(AppKit)
+        textContainerInset = NSSize(width: margin, height: margin)
+#elseif !os(tvOS)
+        textContainerInset = UIEdgeInsets(top: margin, left: margin, bottom: margin, right: margin)
+#endif
+#if canImport(AppKit)
+        layoutWidth() // the columns and tables are fractions of the text's width
+#else
+        setNeedsLayout()
+#endif
+        invalidateIntrinsicContentSize()
+    }
 
     /// the narrowest a card gets on the Mac, a narrower pane clips it rather than squeezing its text away
     public static let minimumWidth: CGFloat = 120
+
+    /// the narrowest the card lays out at: `minimumWidth`, or for its `.keyValue` lines, `narrowestRatio` times their key
+    /// column, with its insets, `minimumTextWidth`. A narrower card lays its text out at this width and clips it, so whoever
+    /// sizes it, e.g. SwiftUI, gives it the width it has, and measures its text at least this wide
+    public var minimumCardWidth: CGFloat {
+        max(Self.minimumWidth, (minimumTextWidth + textInsets).rounded(.up))
+    }
+
+    /// the `minimumCardWidth` when the card was last laid out, to tell whoever sizes it when it changes
+    private var laidOutMinimumWidth: CGFloat = CardTextView.minimumWidth
 
     // MARK: - Initializers
 
@@ -112,14 +160,14 @@ open class CardTextView: ILTextView {
         textContainerInset = UIEdgeInsets(top: 60, left: 90, bottom: 60, right: 90) // inside the TV's title safe area, the same on both sides
         contentInsetAdjustmentBehavior = .never
 #elseif canImport(UIKit)
-        textContainerInset = UIEdgeInsets(top: Self.margin, left: Self.margin, bottom: Self.margin, right: Self.margin)
+        textContainerInset = UIEdgeInsets(top: margin, left: margin, bottom: margin, right: margin)
         isEditable = false
         if !decoded {
             backgroundColor = .clear
         }
         addGestureRecognizer(actionTap)
 #else
-        textContainerInset = NSSize(width: Self.margin, height: Self.margin)
+        textContainerInset = NSSize(width: margin, height: margin)
         isEditable = false
         isRichText = true
         drawsBackground = false
@@ -181,6 +229,7 @@ open class CardTextView: ILTextView {
 #if canImport(AppKit)
     open override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(NSSize(width: max(newSize.width, Self.minimumWidth), height: newSize.height))
+        fitTextContainer()
         layoutWidth()
     }
 
@@ -191,6 +240,7 @@ open class CardTextView: ILTextView {
     }
 #else
     open override func layoutSubviews() {
+        fitTextContainer()
         layoutWidth()
         sizeNewText()
         fitKeys()
@@ -294,10 +344,8 @@ open class CardTextView: ILTextView {
         let key = ScaledStyle(style: graph, ratio: ratio)
         if let done = styles[key] { return done }
         let result: NSParagraphStyle
-        if let boxes = columnStyles.object(forKey: graph) as? [CardColumnBox] { // the card's columns, or keys broken from them
-            let columns = boxes.map { $0.column.scaled(by: ratio) }
-            let joined = paragraphStyle(columns: columns)
-            result = graph.tabStops.isEmpty ? brokenStyle(columns, from: joined) : joined
+        if let box = columnStyles.object(forKey: graph) { // the card's columns, or keys broken or stacked from them
+            result = columnStyle(box.columns.map { $0.scaled(by: ratio) }, layout: box.layout, form: box.form)
         }
         else {
             let style = graph.mutableCopy() as! NSMutableParagraphStyle
@@ -360,14 +408,389 @@ open class CardTextView: ILTextView {
 #else
         let editable = isEditable
 #endif
-        guard keysNeedFitting, !editable, textWidth > 0 else { return }
+        guard keysNeedFitting, textWidth > 0 else { return }
         keysNeedFitting = false
         fittingKeys = true
         defer { fittingKeys = false }
+        restyledKeys = false
+        let length = storage.length
         storage.beginEditing()
-        breakOrJoinKeys()
-        truncateKeys()
+        layOutKeyValues()
+        if !editable {
+            breakOrJoinKeys()
+            truncateKeys()
+        }
         storage.endEditing()
+        if restyledKeys || storage.length != length { // after this layout, which its size was measured before
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                invalidateIntrinsicContentSize()
+                NotificationCenter.default.post(name: Self.keyValueLinesDidChange, object: self)
+            }
+        }
+    }
+
+    /// set as the keys are fitted when a line's style changes, which its height may have with
+    private var restyledKeys = false
+
+    // MARK: - Keys and Values
+
+    /// a `.keyValue` line's key and value are stacked in a card narrower than this many times its key's column
+    public static let stackingRatio: CGFloat = 3
+    /// a card with `.keyValue` lines gets no narrower than this many times their key's column, see `minimumCardWidth`
+    public static let narrowestRatio: CGFloat = 1.5
+    /// the space between `.keyValue` lines, in ems of the card's font size, more than its text's, so they read as a list
+    public static let keyValueLeadingScale: CGFloat = 1 / 3
+
+    /// the locations in the card's text of its controls, e.g. its drop-downs', see `CardDropDowns`: a stacked `.keyValue`
+    /// line with one keeps the room for it before its value, one without starts its value at the leading edge
+    public var controlLocations: [Int] = [] {
+        didSet {
+            if controlLocations != oldValue { setKeysNeedFitting() }
+        }
+    }
+
+    /// @returns the x, in the text container, of a control `width` wide, `spacing` from its value, on the `.keyValue` line
+    /// at the
+    /// @param location provided, and whether the card's lines are stacked: at the leading edge when they are, otherwise
+    /// centred in the gap after its key, with equal room either side of it; or nil when it isn't such a line
+    public func keyValueControlX(at location: Int, width: CGFloat, spacing: CGFloat) -> (x: CGFloat, stacked: Bool)? {
+        guard storage.length > 0 else { return nil }
+        let at = min(max(location, 0), storage.length - 1)
+        guard let style = storage.attribute(.paragraphStyle, at: at, effectiveRange: nil) as? NSParagraphStyle,
+              let box = columnStyles.object(forKey: style), box.layout == .keyValue else { return nil }
+        let edges = columnEdges(box.columns)
+        guard let key = edges.first, key > 0 else { return nil }
+#if canImport(AppKit)
+        let padding = textContainer?.lineFragmentPadding ?? 0
+#else
+        let padding = textContainer.lineFragmentPadding
+#endif
+        if textWidth < Self.stackingRatio * key {
+            return (padding, true)
+        }
+        let value = edges.count > 1 ? edges[edges.count - 1] : key + spacing * 2 + width
+        return (padding + (key + value - width) / 2, false)
+    }
+
+    /// the space between `.keyValue` lines, at the card's font size
+    var keyValueLeading: CGFloat {
+        (fontSize * Self.keyValueLeadingScale).rounded()
+    }
+
+    /// the space after a stacked `.keyValue` line, between it and the next key: half a line of the card's text, its
+    /// height and leading
+    var stackedLineSpacing: CGFloat {
+        let font = ILFont.cardFont(size: fontSize)
+        return ((font.ascender - font.descender + font.leading + keyValueLeading) / 2).rounded()
+    }
+
+    /// the width around the card's text, its insets and its lines' padding
+    private var textInsets: CGFloat {
+#if canImport(AppKit)
+        textContainerInset.width * 2 + (textContainer?.lineFragmentPadding ?? 0) * 2
+#else
+        textContainerInset.left + textContainerInset.right + textContainer.lineFragmentPadding * 2
+#endif
+    }
+
+    /// lay the text out at least its `minimumTextWidth`, and tell whoever sizes the card when its `minimumCardWidth` has
+    /// changed, so it's measured again
+    private func noteMinimumWidth() {
+        fitTextContainer()
+        let minimum = minimumCardWidth
+        guard minimum != laidOutMinimumWidth else { return }
+        laidOutMinimumWidth = minimum
+        DispatchQueue.main.async { [weak self] in
+            self?.invalidateIntrinsicContentSize()
+        }
+    }
+    /// the room left of a key in its column
+    static let keyPadding: CGFloat = 4
+
+    /// the card's paragraphs in its columns, each without its line's end, and its columns' box
+    private func columnParagraphs() -> [(range: NSRange, box: CardColumnsBox)] {
+        let text = storage.string as NSString
+        var paragraphs: [(NSRange, CardColumnsBox)] = []
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: [.byParagraphs, .substringNotRequired]) { _, paragraph, enclosing, _ in
+            guard enclosing.length > 0,
+                  let style = self.storage.attribute(.paragraphStyle, at: enclosing.location, effectiveRange: nil) as? NSParagraphStyle,
+                  let box = self.columnStyles.object(forKey: style) else { return }
+            paragraphs.append((paragraph, box))
+        }
+        return paragraphs
+    }
+
+    /// the range of the key in the `\tkey\tvalue`
+    /// @param paragraph provided, between its first and second tabs
+    private func keyRange(in paragraph: NSRange) -> NSRange? {
+        let text = storage.string as NSString
+        guard paragraph.length > 1, NSMaxRange(paragraph) <= text.length, text.character(at: paragraph.location) == 9 else { return nil }
+        let start = paragraph.location + 1
+        let end = text.range(of: "\t", range: NSRange(location: start, length: NSMaxRange(paragraph) - start)).location
+        guard end != NSNotFound else { return nil }
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// the gap after the key's column, between its edge and the next column's, or an em
+    private func keyGap(_ edges: [CGFloat]) -> CGFloat {
+        edges.count > 1 ? edges[1] - edges[0] : fontSize
+    }
+
+    /// lay out the `.keyValue` lines, side by side in a card at least `stackingRatio` times as wide as their key's column,
+    /// stacked in a narrower one
+    private func layOutKeyValues() {
+        let paragraphs = columnParagraphs().filter { $0.box.layout == .keyValue && $0.box.form != .broken }
+        noteMinimumWidth()
+        guard !paragraphs.isEmpty else { return }
+        showKeys()
+        let text = storage.string as NSString
+        var joined: [JoinedStyle: NSParagraphStyle] = [:]
+        var stacked: [StackedStyle: NSParagraphStyle] = [:]
+        func isKeyless(_ paragraph: NSRange) -> Bool { keyRange(in: paragraph)?.length == 0 }
+        for (index, (paragraph, box)) in paragraphs.enumerated() {
+            guard let key = columnEdges(box.columns).first, key > 0 else { continue }
+            let line = text.paragraphRange(for: paragraph)
+            let current = storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle
+            let style: NSParagraphStyle
+            if textWidth < Self.stackingRatio * key, keyRange(in: paragraph) != nil { // a line that's a key and value
+                // half an empty line between it and the next key and value, but not one without a key, another of its values,
+                // or the end of the lines, e.g. the empty line for a new one
+                let next = paragraphs.dropFirst(index + 1).first
+                let spaced = next.map { NSMaxRange(line) == $0.range.location && (keyRange(in: $0.range)?.length ?? 0) > 0 } ?? false
+                let indented = controlLocations.contains { NSLocationInRange($0, line) }
+                let target = StackedStyle(columns: box.columns, spaced: spaced, keyless: isKeyless(paragraph), indented: indented)
+                style = stacked[target] ?? stackedStyle(box.columns, spaced: target.spaced, keyless: target.keyless, indented: indented)
+                stacked[target] = style
+            } else {
+                // a line that can't be edited, e.g. a link with its title, is one line, truncated, so its control's on it
+                let truncates = storage.attribute(.cardReadOnly, at: line.location, effectiveRange: nil) != nil
+                let target = JoinedStyle(columns: box.columns, truncates: truncates)
+                style = joined[target] ?? joinedStyle(box.columns, truncates: truncates)
+                joined[target] = style
+            }
+            guard current != style else { continue }
+            storage.addAttribute(.paragraphStyle, value: style, range: line)
+            restyledKeys = true
+        }
+    }
+
+    /// a side by side `.keyValue` line's style: its columns, and whether it's truncated to one line
+    private struct JoinedStyle: Hashable {
+        let columns: [CardColumn]
+        let truncates: Bool
+    }
+
+    /// a paragraph style for a `.keyValue` line side by side, its value wrapping across the card, or when it
+    /// @param truncates, on one line, truncated at its end
+    private func joinedStyle(_ columns: [CardColumn], truncates: Bool) -> NSParagraphStyle {
+        let style = paragraphStyle(columns: columns, layout: .keyValue)
+        guard truncates else { return style }
+        let truncated = style.mutableCopy() as! NSMutableParagraphStyle
+        truncated.lineBreakMode = .byTruncatingTail
+        columnStyles.setObject(CardColumnsBox(columns, layout: .keyValue, form: .joined), forKey: truncated)
+        return truncated
+    }
+
+    /// a stacked `.keyValue` line's style: its columns, whether it has half an empty line after it, and whether it has a key
+    private struct StackedStyle: Hashable {
+        let columns: [CardColumn]
+        let spaced: Bool
+        let keyless: Bool
+        let indented: Bool
+    }
+
+    /// a paragraph style for a `.keyValue` line stacked: the key on its line from the card's leading edge, the value on the
+    /// next, when it's
+    /// @param indented after the room for its control, from the leading edge, otherwise from the leading edge, then when it's
+    /// @param spaced half an empty line. A line with columns after its value's, e.g. a count then its value, starts the next line
+    /// with the count, its later columns at their places from the key's edge. A line
+    /// @param keyless, with an empty key, has no key's line, e.g. another of the values of the key on the line above
+    private func stackedStyle(_ columns: [CardColumn], spaced: Bool = true, keyless: Bool = false, indented: Bool = false) -> NSParagraphStyle {
+        let edges = columnEdges(columns)
+        let key = edges.first ?? 0
+        let style = NSMutableParagraphStyle()
+        style.tabStops = zip(columns, edges).dropFirst(2).map { column, edge in
+            if case .right = column {
+                return NSTextTab(textAlignment: .right, location: edge - key)
+            }
+            return NSTextTab(textAlignment: .left, location: edge - key)
+        }
+        // a control's room before the value: the control from the leading edge, its spacing, then the value
+        style.headIndent = columns.count > 2 || !indented ? 0 : CardDropDowns.size.width + CardDropDowns.spacing
+        style.firstLineHeadIndent = keyless ? style.headIndent : 0
+        style.lineBreakMode = .byWordWrapping
+        style.lineSpacing = keyValueLeading
+        style.paragraphSpacing = spaced ? stackedLineSpacing : 0 // TextKit 2 puts the line spacing above the next line too
+        columnStyles.setObject(CardColumnsBox(columns, layout: .keyValue, form: .stacked), forKey: style)
+        return style
+    }
+
+    /// @returns the paragraph of the card's text in the
+    /// @param range provided, a `.keyValue` line, as the card shows it, or nil to show it as it is: a key wider than its
+    /// column truncated in the middle, an ellipsis then zero width spaces, and when it's stacked, the tab before the key a
+    /// zero width space and the one after it a line separator. It's the same length as the text, so the selection and
+    /// edits are where they are in the text, which keeps the whole key
+    public func shownParagraph(_ range: NSRange) -> NSTextParagraph? {
+        let storage = storage
+        guard range.length > 2, NSMaxRange(range) <= storage.length,
+              let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle,
+              let box = columnStyles.object(forKey: style), box.layout == .keyValue, box.form != .broken,
+              let key = keyRange(in: range) else { return nil }
+        var shown: NSMutableAttributedString?
+        func showing() -> NSMutableAttributedString {
+            if let shown { return shown }
+            let made = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+            shown = made
+            return made
+        }
+        if let truncation = keyTruncation(key, width: (columnEdges(box.columns).first ?? 0) - Self.keyPadding) {
+            let hidden = String(repeating: "\u{200B}", count: truncation.length - 1) // zero width, one for each
+            showing().replaceCharacters(in: NSRange(location: key.location - range.location + truncation.location, length: truncation.length),
+                                        with: "…" + hidden)
+        }
+        if box.form == .stacked { // the key on its line, unless it's empty, then the value's line
+            showing().replaceCharacters(in: NSRange(location: key.location - 1 - range.location, length: 1), with: "\u{200B}")
+            showing().replaceCharacters(in: NSRange(location: NSMaxRange(key) - range.location, length: 1),
+                                        with: key.length == 0 ? "\u{200B}" : "\u{2028}")
+        }
+        return shown.map { NSTextParagraph(attributedString: $0) }
+    }
+
+    /// @returns the middle of the
+    /// @param key range provided which the card shows as an ellipsis, relative to the key, so it fits the
+    /// @param width provided, as `truncatingMiddle` truncates it, or nil when it fits
+    private func keyTruncation(_ key: NSRange, width: CGFloat) -> NSRange? {
+        guard key.length > 2, width > 0 else { return nil }
+        let string = (storage.string as NSString).substring(with: key)
+        guard !string.contains("\u{FFFC}") else { return nil }
+        let fitted = Self.truncatingMiddle(string, attributes: storage.attributes(at: key.location, effectiveRange: nil), toFit: width)
+        guard fitted != string else { return nil }
+        let characters = Array(string)
+        let kept = fitted.count - 1
+        let head = String(characters.prefix((kept + 1) / 2)).utf16.count
+        let tail = String(characters.suffix(kept - (kept + 1) / 2)).utf16.count
+        let middle = key.length - head - tail
+        return middle > 0 ? NSRange(location: head, length: middle) : nil
+    }
+
+    /// shows the card's `.keyValue` lines, see `shownParagraph(_:)`
+    private var shownKeys: CardShownKeys?
+
+    // MARK: - Resizing the Key Column
+
+    /// posted with the card as its object as its key column's dragged, before it moves, e.g. to hide the controls in its
+    /// gaps, which don't follow it
+    public static let keyColumnDragWillBegin = Notification.Name("CardTextViewKeyColumnDragWillBegin")
+    /// posted with the card as its object when its key column's been dragged, and its lines laid out again
+    public static let keyColumnDragDidEnd = Notification.Name("CardTextViewKeyColumnDragDidEnd")
+    /// posted with the card as its object after its `.keyValue` lines are laid out again, stacked or side by side, or with
+    /// their key column resized, e.g. to move the controls beside their values
+    public static let keyValueLinesDidChange = Notification.Name("CardTextViewKeyValueLinesDidChange")
+
+    /// called with the width of the `.keyValue` lines' key column when it's dragged to a new one, at the card's font size,
+    /// e.g. to keep it for the cards made after
+    public var onKeyColumnResize: ((CGFloat) -> Void)?
+
+    /// the width of the key column of the card's `.keyValue` lines, nil if it has none
+    public var keyColumnWidth: CGFloat? {
+        columnParagraphs().first { $0.box.layout == .keyValue }.flatMap { columnEdges($0.box.columns).first }
+            ?? styleStack.lazy.compactMap { self.columnStyles.object(forKey: $0) }.first { $0.layout == .keyValue }
+                .flatMap { self.columnEdges($0.columns).first }
+    }
+
+    /// the narrowest a key column's dragged to, in ems of the card's font size
+    static let narrowestKeyColumn: CGFloat = 2
+
+    /// lay the card's `.keyValue` lines, and the ones appended after, out again with their key column the
+    /// @param width provided, in points
+    public func resizeKeyColumn(to width: CGFloat) {
+        func resized(_ columns: [CardColumn]) -> [CardColumn] {
+            guard let first = columns.first else { return columns }
+            switch first {
+            case .right: return [.right(.points(width))] + columns.dropFirst()
+            case .left: return [.left(.points(width))] + columns.dropFirst()
+            }
+        }
+        var styles: [CardColumnsBox: NSParagraphStyle] = [:]
+        func style(for box: CardColumnsBox) -> NSParagraphStyle {
+            let target = CardColumnsBox(resized(box.columns), layout: box.layout, form: box.form)
+            if let style = styles[target] { return style }
+            let style = columnStyle(target.columns, layout: target.layout, form: target.form)
+            styles[target] = style
+            return style
+        }
+        let text = storage.string as NSString
+        let paragraphs = columnParagraphs().filter { $0.box.layout == .keyValue }
+        if !paragraphs.isEmpty {
+            storage.beginEditing()
+            for (paragraph, box) in paragraphs {
+                storage.addAttribute(.paragraphStyle, value: style(for: box), range: text.paragraphRange(for: paragraph))
+            }
+            storage.endEditing()
+        }
+        for (index, graph) in styleStack.enumerated() {
+            if let box = columnStyles.object(forKey: graph), box.layout == .keyValue {
+                styleStack[index] = style(for: box)
+            }
+        }
+        setKeysNeedFitting() // stacked or side by side, and the keys truncated, at the new width
+    }
+
+    /// @returns the columns and key column width of the side by side `.keyValue` line whose gap between its key and its
+    /// value is at the
+    /// @param point provided, in the card's coordinates, on the line's first line, or nil: a line that's a key and a value,
+    /// not e.g. an empty one for a new one, and not over a control in the gap, e.g. a drop-down, which has its own clicks
+    func keyValueGap(at point: CGPoint) -> (columns: [CardColumn], key: CGFloat)? {
+        guard let manager = textLayoutManager, let content = manager.textContentManager else { return nil }
+#if canImport(AppKit)
+        let controls = subviews.filter { $0 is NSControl }
+#else
+        let controls = subviews.filter { $0 is UIControl }
+#endif
+        if controls.contains(where: { !$0.isHidden && $0.frame.contains(point) }) {
+            return nil
+        }
+#if canImport(AppKit)
+        let origin = textContainerOrigin
+        let padding = textContainer?.lineFragmentPadding ?? 0
+#else
+        let origin = CGPoint(x: textContainerInset.left, y: textContainerInset.top)
+        let padding = textContainer.lineFragmentPadding
+#endif
+        let inText = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        guard let fragment = manager.textLayoutFragment(for: inText),
+              let line = fragment.textLineFragments.first,
+              inText.y < fragment.layoutFragmentFrame.minY + line.typographicBounds.maxY else { return nil } // its first line
+        let start = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+        guard start < storage.length,
+              let style = storage.attribute(.paragraphStyle, at: start, effectiveRange: nil) as? NSParagraphStyle,
+              let box = columnStyles.object(forKey: style), box.layout == .keyValue, box.form == .joined,
+              keyRange(in: (storage.string as NSString).paragraphRange(for: NSRange(location: start, length: 0))) != nil else { return nil }
+        let edges = columnEdges(box.columns)
+        guard let key = edges.first, let value = edges.last, edges.count > 1 else { return nil }
+        let x = inText.x - padding
+        return x >= key - 2 && x <= value ? (box.columns, key) : nil
+    }
+
+    /// the card's TextKit 2 content storage, if it has one
+    private var contentStorage: NSTextContentStorage? {
+#if canImport(AppKit)
+        textContentStorage
+#else
+        textLayoutManager?.textContentManager as? NSTextContentStorage
+#endif
+    }
+
+    /// show the `.keyValue` lines as the content storage's delegate, unless it has one already, and show its paragraphs
+    /// again, in the storage's editing
+    private func showKeys() {
+        guard shownKeys == nil, let content = contentStorage, content.delegate == nil else { return }
+        let shower = CardShownKeys()
+        shower.card = self
+        content.delegate = shower
+        shownKeys = shower
+        storage.edited(.editedAttributes, range: NSRange(location: 0, length: storage.length), changeInLength: 0)
     }
 
     /// the edges of the columns, from the card's leading edge, at its width
@@ -383,6 +806,18 @@ open class CardTextView: ILTextView {
         }
     }
 
+    /// @returns the paragraph style of the
+    /// @param columns provided, laid out as the
+    /// @param layout provided, in the
+    /// @param form provided: side by side, broken by a line break, or stacked
+    private func columnStyle(_ columns: [CardColumn], layout: CardColumnLayout, form: CardColumnsForm) -> NSParagraphStyle {
+        switch form {
+        case .joined: paragraphStyle(columns: columns, layout: layout)
+        case .broken: brokenStyle(columns, from: paragraphStyle(columns: columns, layout: layout))
+        case .stacked: stackedStyle(columns)
+        }
+    }
+
     /// a paragraph style for the columns' keys and values on lines of their own, the value indented under its key
     private func brokenStyle(_ columns: [CardColumn], from style: NSParagraphStyle) -> NSParagraphStyle {
         let broken = NSMutableParagraphStyle()
@@ -390,7 +825,7 @@ open class CardTextView: ILTextView {
         broken.tabStops = []
         broken.firstLineHeadIndent = 0
         broken.headIndent = fontSize
-        columnStyles.setObject(columns.map(CardColumnBox.init) as NSArray, forKey: broken) // laid out again at a new width
+        columnStyles.setObject(CardColumnsBox(columns, layout: .table, form: .broken), forKey: broken) // laid out again at a new width
         return broken
     }
 
@@ -407,9 +842,9 @@ open class CardTextView: ILTextView {
         var joined: [[CardColumn]: NSParagraphStyle] = [:]
         for paragraph in paragraphs.reversed() where paragraph.length > 1 { // from the end, so the earlier ranges stay put
             guard let style = storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle,
-                  let boxes = columnStyles.object(forKey: style) as? [CardColumnBox], let first = boxes.first?.column,
+                  let box = columnStyles.object(forKey: style), box.layout == .table, let first = box.columns.first,
                   case .right = first else { continue }
-            let columns = boxes.map(\.column)
+            let columns = box.columns
             let edges = columnEdges(columns)
             let em = fontSize
             let narrow = edges[0] < CardTextView.narrowestKey * em || textWidth - (edges.last ?? 0) < CardTextView.narrowestValue * em
@@ -471,7 +906,7 @@ open class CardTextView: ILTextView {
         text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: [.byParagraphs, .substringNotRequired]) { _, paragraph, _, _ in
             guard paragraph.length > 2, text.character(at: paragraph.location) == tab,
                   let style = storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle,
-                  columnStyles.object(forKey: style) != nil, // the card's columns, not a table's
+                  columnStyles.object(forKey: style)?.layout == .table, // the card's columns, not a Markdown table's
                   let column = style.tabStops.first, column.alignment == .right else { return }
             let start = paragraph.location + 1
             let end = text.range(of: "\t", range: NSRange(location: start, length: NSMaxRange(paragraph) - start)).location
@@ -522,14 +957,33 @@ open class CardTextView: ILTextView {
     }
 
     /// the width of the text, inside the text container's insets and padding, the columns are fractions of it
+    /// at least `minimumTextWidth`, which a narrower card clips
     public var textWidth: CGFloat {
+        max(frame.width - textInsets, minimumTextWidth)
+    }
+
+    /// the narrowest the card's text is laid out: `narrowestRatio` times the key column of its `.keyValue` lines, those in
+    /// points, or nothing. A narrower card clips its text, which doesn't compress any further
+    public var minimumTextWidth: CGFloat {
+        let key = columnParagraphs().filter { $0.box.layout == .keyValue }.compactMap { paragraph -> CGFloat? in
+            guard case .points(let points)? = paragraph.box.columns.first?.width else { return nil }
+            return points
+        }.max() ?? 0
+        return (Self.narrowestRatio * key).rounded(.up)
+    }
+
+    /// the text container as wide as the card's text, `textWidth`, with its padding, which may be wider than the card
+    private func fitTextContainer() {
 #if canImport(AppKit)
-        let padding = (textContainer?.lineFragmentPadding ?? 0) * 2
-        return frame.width - (textContainerInset.width * 2) - padding
+        guard let container = textContainer else { return }
 #else
-        let padding = textContainer.lineFragmentPadding * 2
-        return frame.width - textContainerInset.left - textContainerInset.right - padding
+        let container = textContainer
 #endif
+        let width = textWidth + container.lineFragmentPadding * 2
+        container.widthTracksTextView = false
+        if container.size.width != width {
+            container.size = CGSize(width: width, height: container.size.height)
+        }
     }
 
     /// the columns and tables are fractions of the card's width, lay them out again when it changes
@@ -540,11 +994,12 @@ open class CardTextView: ILTextView {
         }
         let storage = storage
         var changes: [(NSRange, NSParagraphStyle)] = []
-        var styles: [[CardColumn]: NSParagraphStyle] = [:] // one new style for each set of columns
-        func style(for columns: [CardColumn]) -> NSParagraphStyle {
-            if let style = styles[columns] { return style }
-            let style = paragraphStyle(columns: columns)
-            styles[columns] = style
+        var styles: [CardColumnsBox: NSParagraphStyle] = [:] // one new style for each set of columns, layout and form
+        func style(for box: CardColumnsBox) -> NSParagraphStyle {
+            if let style = styles[box] { return style }
+            let style = box.form == .broken ? paragraphStyle(columns: box.columns, layout: box.layout) // broken again as the keys are fitted
+                                            : columnStyle(box.columns, layout: box.layout, form: box.form)
+            styles[box] = style
             return style
         }
         storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, range, _ in
@@ -552,8 +1007,8 @@ open class CardTextView: ILTextView {
                let graph = attributes[.paragraphStyle] as? NSParagraphStyle {
                 changes.append((range, CardMarkdown.tableStyle(alignments, width: width, paragraph: graph)))
             }
-            else if let graph = attributes[.paragraphStyle] as? NSParagraphStyle, let columns = columnStyles.object(forKey: graph) as? [CardColumnBox] {
-                changes.append((range, style(for: columns.map(\.column))))
+            else if let graph = attributes[.paragraphStyle] as? NSParagraphStyle, let box = columnStyles.object(forKey: graph) {
+                changes.append((range, style(for: box)))
             }
         }
         storage.beginEditing()
@@ -562,8 +1017,8 @@ open class CardTextView: ILTextView {
         }
         storage.endEditing()
         for (index, graph) in styleStack.enumerated() { // and the styles of what's appended next
-            if let columns = columnStyles.object(forKey: graph) as? [CardColumnBox] {
-                styleStack[index] = style(for: columns.map(\.column))
+            if let box = columnStyles.object(forKey: graph) {
+                styleStack[index] = style(for: box)
             }
         }
         laidOutWidth = width
@@ -598,7 +1053,9 @@ open class CardTextView: ILTextView {
     /// @returns a paragraph style with the
     /// @param columns provided as tab stops, e.g. `[.right(.fraction(0.33)), .left(.points(5))]` is a right tab
     /// a third of the way across the card, and a left tab five points to the right of that
-    public func paragraphStyle(columns: [CardColumn]) -> NSParagraphStyle {
+    /// laid out as the
+    /// @param layout provided, a table by default
+    public func paragraphStyle(columns: [CardColumn], layout: CardColumnLayout = .table) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         var edge: CGFloat = 0
         style.tabStops = columns.map { column in
@@ -612,10 +1069,17 @@ open class CardTextView: ILTextView {
             }
             return NSTextTab(textAlignment: .left, location: edge)
         }
-        style.lineBreakMode = .byCharWrapping
         style.firstLineHeadIndent = 0
-        style.headIndent = edge
-        columnStyles.setObject(columns.map(CardColumnBox.init) as NSArray, forKey: style)
+        switch layout {
+        case .table:
+            style.lineBreakMode = .byCharWrapping
+            style.headIndent = edge
+        case .keyValue: // values are text, not a column's cells, wrapping across the card, with room between the lines
+            style.lineBreakMode = .byWordWrapping
+            style.headIndent = 0
+            style.lineSpacing = keyValueLeading
+        }
+        columnStyles.setObject(CardColumnsBox(columns, layout: layout, form: .joined), forKey: style)
         laidOutWidth = textWidth
         return style
     }
@@ -624,15 +1088,15 @@ open class CardTextView: ILTextView {
     /// @param columns provided onto the style stack, text appended after uses the columns until it's popped
     /// @returns the number of styles on the stack
     @discardableResult
-    public func pushColumns(_ columns: [CardColumn]) -> Int {
-        push(paragraphStyle(columns: columns))
+    public func pushColumns(_ columns: [CardColumn], layout: CardColumnLayout = .table) -> Int {
+        push(paragraphStyle(columns: columns, layout: layout))
     }
 
     /// replace the styles on the stack with the style for the
     /// @param columns provided, for cards which change columns between sections
-    public func useColumns(_ columns: [CardColumn]) {
+    public func useColumns(_ columns: [CardColumn], layout: CardColumnLayout = .table) {
         styleStack.removeAll()
-        pushColumns(columns)
+        pushColumns(columns, layout: layout)
     }
 
     /// push columns in the `NSNumber` encoding of `CardColumn(_:)`
@@ -1147,7 +1611,124 @@ open class CardTextView: ILTextView {
     }
 
 #if canImport(AppKit)
+    /// tracks the mouse over the card, for the resize cursor over a `.keyValue` line's gap
+    private var gapTracking: NSTrackingArea?
+
+    open override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if gapTracking == nil {
+            let tracking = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                          owner: self)
+            addTrackingArea(tracking)
+            gapTracking = tracking
+        }
+    }
+
+    /// the resize cursor and the drag bar over a `.keyValue` line's gap, which drags its key column
+    open override func mouseMoved(with event: NSEvent) {
+        if let gap = keyValueGap(at: convert(event.locationInWindow, from: nil)) {
+            NSCursor.resizeLeftRight.set()
+            showDragBar(key: gap.key)
+        } else {
+            showDragBar(key: nil)
+            super.mouseMoved(with: event)
+        }
+    }
+
+    open override func mouseExited(with event: NSEvent) {
+        showDragBar(key: nil)
+        super.mouseExited(with: event)
+    }
+
+    /// the bar shown at the key column's edge while the mouse is over a gap, or it's dragged
+    private var dragBar: CardDragBar?
+
+    /// the width of the drag bar's view, whose line's a pixel wide
+    static let dragBarWidth: CGFloat = 1
+
+    /// @returns the x of the drag bar's line, from the text's leading edge, for the key column at the
+    /// @param key width provided, before the
+    /// @param value column's edge: through the middle of the gap, and of the controls centred in it, see `keyValueControlX`
+    func dragBarCenter(key: CGFloat, value: CGFloat) -> CGFloat {
+        (key + value) / 2
+    }
+
+    /// @returns the frame of the drag bar for the key column at the
+    /// @param key width provided: just after the column's edge, the height of the card's side by side `.keyValue` lines
+    func dragBarFrame(key: CGFloat) -> CGRect? {
+        guard let manager = textLayoutManager, let content = manager.textContentManager else { return nil }
+        let origin = textContainerOrigin
+        let padding = textContainer?.lineFragmentPadding ?? 0
+        var span: (CGFloat, CGFloat)?
+        for (paragraph, box) in columnParagraphs() where box.layout == .keyValue && box.form == .joined {
+            guard let location = content.location(content.documentRange.location, offsetBy: paragraph.location),
+                  let fragment = manager.textLayoutFragment(for: location) else { continue }
+            let frame = fragment.layoutFragmentFrame
+            span = span.map { (min($0.0, frame.minY), max($0.1, frame.maxY)) } ?? (frame.minY, frame.maxY)
+        }
+        guard let span, let columns = columnParagraphs().first(where: { $0.box.layout == .keyValue && $0.box.form == .joined })?.box.columns
+        else { return nil }
+        let edges = columnEdges(columns)
+        let value = edges.count > 1 ? edges[1] - edges[0] + key : key // the value's column edge at this key width
+        let center = dragBarCenter(key: key, value: value)
+        return CGRect(x: origin.x + padding + center - Self.dragBarWidth / 2, y: origin.y + span.0,
+                      width: Self.dragBarWidth, height: span.1 - span.0)
+    }
+
+    /// show the drag bar at the key column of the
+    /// @param key width provided, in the accent color while it's
+    /// @param dragging, or hide it for nil
+    private func showDragBar(key: CGFloat?, dragging: Bool = false) {
+        guard let key, let frame = dragBarFrame(key: key) else {
+            dragBar?.isHidden = true
+            return
+        }
+        let bar = dragBar ?? {
+            let bar = CardDragBar()
+            addSubview(bar)
+            dragBar = bar
+            return bar
+        }()
+        bar.frame = frame
+        bar.isDragging = dragging
+        bar.isHidden = false
+    }
+
+    /// drag the key column of the `.keyValue` lines from a click in a line's gap, from `narrowestKeyColumn` ems to the
+    /// widest it is with its lines side by side, then tell `onKeyColumnResize`
+    private func dragKeyColumn(from event: NSEvent, key: CGFloat) {
+        let startX = convert(event.locationInWindow, from: nil).x
+        let narrowest = Self.narrowestKeyColumn * fontSize
+        let widest = max(narrowest, (textWidth / Self.stackingRatio).rounded(.down))
+        var width = key
+        NSCursor.resizeLeftRight.push()
+        showDragBar(key: key, dragging: true)
+        NotificationCenter.default.post(name: Self.keyColumnDragWillBegin, object: self)
+        defer {
+            NotificationCenter.default.post(name: Self.keyColumnDragDidEnd, object: self)
+            NSCursor.pop()
+            showDragBar(key: keyValueGap(at: convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil))?.key)
+        }
+        while let next = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let x = convert(next.locationInWindow, from: nil).x
+            let dragged = min(max((key + x - startX).rounded(), narrowest), widest)
+            if dragged != width {
+                width = dragged
+                resizeKeyColumn(to: width)
+                layoutSubtreeIfNeeded()
+                showDragBar(key: width, dragging: true)
+                displayIfNeeded()
+            }
+            if next.type == .leftMouseUp { break }
+        }
+        if width != key { onKeyColumnResize?(width) }
+    }
+
     open override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 1, let gap = keyValueGap(at: convert(event.locationInWindow, from: nil)) {
+            dragKeyColumn(from: event, key: gap.key)
+            return
+        }
         let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
         if isAttachmentLine(at: index) {
             return // a rule or a toolbar, the selection stays where it is
@@ -1426,11 +2007,52 @@ open class CardTextView: ILTextView {
 // MARK: -
 
 /// a column in an `NSArray`, for the map of the column styles
-final class CardColumnBox: NSObject {
-    let column: CardColumn
+/// how a line's key and value are laid out in their columns
+enum CardColumnsForm: Hashable {
+    /// side by side, `\tkey\tvalue`
+    case joined
+    /// broken onto lines of their own by a line break, `key⏎value`, in a `.table` card that isn't edited
+    case broken
+    /// a `.keyValue` line's key on its line and its value under it, shown so, see `CardTextView.shownParagraph(_:)`
+    case stacked
+}
 
-    init(_ column: CardColumn) {
-        self.column = column
+/// the columns of a paragraph style made from them, their layout and the form of their lines, kept for the style, so it's
+/// made again when the card's width, font size or keys change
+final class CardColumnsBox: NSObject {
+    let columns: [CardColumn]
+    let layout: CardColumnLayout
+    let form: CardColumnsForm
+
+    init(_ columns: [CardColumn], layout: CardColumnLayout, form: CardColumnsForm) {
+        self.columns = columns
+        self.layout = layout
+        self.form = form
+    }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? CardColumnsBox else { return false }
+        return columns == other.columns && layout == other.layout && form == other.form
+    }
+
+    override var hash: Int {
+        var hasher = Hasher()
+        hasher.combine(columns)
+        hasher.combine(layout)
+        hasher.combine(form)
+        return hasher.finalize()
+    }
+}
+
+/// Shows a card's `.keyValue` lines, see `CardTextView.shownParagraph(_:)`, as its content storage's delegate.
+private final class CardShownKeys: NSObject, NSTextContentStorageDelegate {
+    weak var card: CardTextView?
+
+    func textContentStorage(_ textContentStorage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
+        let card = card
+        nonisolated(unsafe) var paragraph: NSTextParagraph?
+        MainActor.assumeIsolated { paragraph = card?.shownParagraph(range) } // laid out on the main thread
+        return paragraph
     }
 }
 
@@ -1457,3 +2079,34 @@ extension ILFont {
 #endif
     }
 }
+
+#if canImport(AppKit)
+/// The divider at a card's key column's edge which shows it can be dragged: a dotted line a pixel wide, in the system's
+/// accent color while it's dragged; clicks go through it, to the card.
+final class CardDragBar: NSView {
+    var isDragging = false {
+        didSet { needsDisplay = true }
+    }
+
+    /// the length of the line's dots and the gaps between them, in points
+    static let dash: [CGFloat] = [1, 2]
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let pixel = 1 / (window?.backingScaleFactor ?? 2)
+        let line = NSBezierPath()
+        line.move(to: CGPoint(x: bounds.minX + pixel / 2, y: bounds.minY))
+        line.line(to: CGPoint(x: bounds.minX + pixel / 2, y: bounds.maxY))
+        line.lineWidth = pixel
+        line.setLineDash(Self.dash, count: Self.dash.count, phase: 0)
+        (isDragging ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor).setStroke()
+        line.stroke()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+#endif
