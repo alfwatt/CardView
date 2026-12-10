@@ -60,12 +60,15 @@ public final class CardDropDowns {
         public let primary: (@MainActor () -> Void)?
         /// the button's tooltip
         public let help: String?
+        /// the whole key of the value, shown at the top of the menu when the card shows its key truncated, see
+        /// `CardTextView.isKeyTruncated(at:)`, or nil
+        public let title: String?
         public let choose: @MainActor (String) -> Void
 
         public init(location: Int, placement: Placement = .after, choices: [CardChoice], current: String,
                     actions: [Action] = [], symbol: String = "chevron.down", tint: ILColor? = nil, mark: ILColor? = nil,
                     primary: (@MainActor () -> Void)? = nil, help: String? = nil, selected: Set<String>? = nil,
-                    choose: @escaping @MainActor (String) -> Void) {
+                    title: String? = nil, choose: @escaping @MainActor (String) -> Void) {
             self.location = location
             self.placement = placement
             self.choices = choices
@@ -77,6 +80,7 @@ public final class CardDropDowns {
             self.primary = primary
             self.help = help
             self.selected = selected
+            self.title = title
             self.choose = choose
         }
 
@@ -188,6 +192,13 @@ public final class CardDropDowns {
         }
     }
 
+    /// @returns the
+    /// @param item's title, its whole key, to show at the top of its menu, when the card shows its key truncated
+    private func shownTitle(of item: Item) -> String? {
+        guard let title = item.title, card?.isKeyTruncated(at: item.location) == true else { return nil }
+        return title
+    }
+
     private func observeFrame(of card: CardTextView) {
         if let frameObserver {
             NotificationCenter.default.removeObserver(frameObserver)
@@ -256,6 +267,9 @@ public final class CardDropDowns {
         }
         title.image = image
         popUp.menu?.addItem(title)
+        if let key = shownTitle(of: item) {
+            popUp.menu?.addItem(.sectionHeader(title: key))
+        }
         for choice in item.choices {
             let title = choice.label.isEmpty ? choice.value : choice.label
             let menuItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -318,7 +332,7 @@ public final class CardDropDowns {
         let actions = UIMenu(options: .displayInline, children: item.actions.map { action in
             UIAction(title: action.title, image: action.symbol.flatMap { UIImage(systemName: $0) }) { _ in action.perform() }
         })
-        button.menu = UIMenu(children: [choices, actions])
+        button.menu = UIMenu(title: shownTitle(of: item) ?? "", children: [choices, actions])
         // a click does the primary action and a long press shows the menu, or a tap shows it
         button.showsMenuAsPrimaryAction = item.primary == nil
         button.removeAction(identifiedBy: Self.primaryIdentifier, for: .primaryActionTriggered) // the reused button's last one

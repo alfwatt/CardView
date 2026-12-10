@@ -439,6 +439,19 @@ open class CardTextView: ILTextView {
     public static let stackingRatio: CGFloat = 3
     /// a card with `.keyValue` lines gets no narrower than this many times their key's column, see `minimumCardWidth`
     public static let narrowestRatio: CGFloat = 1.5
+
+    /// stack the card's `.keyValue` lines whatever its width, e.g. on an iPhone, whose card is a column of the screen
+    public var stacksKeyValues = false {
+        didSet {
+            if stacksKeyValues != oldValue { setKeysNeedFitting() }
+        }
+    }
+
+    /// whether the card's `.keyValue` lines with a key column `key` wide are stacked: when it `stacksKeyValues`, or
+    /// it's narrower than `stackingRatio` times the key column
+    public func isStacking(key: CGFloat) -> Bool {
+        stacksKeyValues || textWidth < Self.stackingRatio * key
+    }
     /// the space between `.keyValue` lines, in ems of the card's font size, more than its text's, so they read as a list
     public static let keyValueLeadingScale: CGFloat = 1 / 3
 
@@ -466,7 +479,7 @@ open class CardTextView: ILTextView {
 #else
         let padding = textContainer.lineFragmentPadding
 #endif
-        if textWidth < Self.stackingRatio * key {
+        if isStacking(key: key) {
             return (padding, true)
         }
         let value = edges.count > 1 ? edges[edges.count - 1] : key + spacing * 2 + width
@@ -553,7 +566,7 @@ open class CardTextView: ILTextView {
             let line = text.paragraphRange(for: paragraph)
             let current = storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle
             let style: NSParagraphStyle
-            if textWidth < Self.stackingRatio * key, keyRange(in: paragraph) != nil { // a line that's a key and value
+            if isStacking(key: key), keyRange(in: paragraph) != nil { // a line that's a key and value
                 // half an empty line between it and the next key and value, but not one without a key, another of its values,
                 // or the end of the lines, e.g. the empty line for a new one
                 let next = paragraphs.dropFirst(index + 1).first
@@ -655,6 +668,17 @@ open class CardTextView: ILTextView {
                                         with: key.length == 0 ? "\u{200B}" : "\u{2028}")
         }
         return shown.map { NSTextParagraph(attributedString: $0) }
+    }
+
+    /// @returns whether the card shows the key of the `.keyValue` line at the
+    /// @param location provided truncated, wider than its column
+    public func isKeyTruncated(at location: Int) -> Bool {
+        guard storage.length > 0 else { return false }
+        let line = (storage.string as NSString).paragraphRange(for: NSRange(location: min(max(location, 0), storage.length - 1), length: 0))
+        guard let style = storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle,
+              let box = columnStyles.object(forKey: style), box.layout == .keyValue,
+              let key = keyRange(in: line) else { return false }
+        return keyTruncation(key, width: (columnEdges(box.columns).first ?? 0) - Self.keyPadding) != nil
     }
 
     /// @returns the middle of the

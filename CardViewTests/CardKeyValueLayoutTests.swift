@@ -179,6 +179,29 @@ import UIKit
     @Test func aKeyThatFitsIsShownAsItIs() {
         let card = card([("state", "new")], width: 400)
         #expect(shown("state", in: card) == nil)
+        #expect(!card.isKeyTruncated(at: location(of: "new", in: card)))
+    }
+
+    /// A truncated key's drop-down shows the whole key at the top of its menu, and one that fits doesn't.
+    @Test func aTruncatedKeysMenuHasItsKey() throws {
+        let long = "a key much too long for its column"
+        let card = card([(long, "value"), ("state", "new")], width: 400)
+        #expect(card.isKeyTruncated(at: location(of: "value", in: card)))
+        let dropDowns = CardDropDowns()
+        let choices = [CardChoice(value: "value"), CardChoice(value: "other")]
+        dropDowns.update(card, items: [CardDropDowns.Item(location: location(of: "value", in: card), choices: choices, current: "value",
+                                                          title: long) { _ in },
+                                       CardDropDowns.Item(location: location(of: "new", in: card), choices: choices, current: "new",
+                                                          title: "state") { _ in }])
+#if canImport(AppKit)
+        let truncated = try #require(dropDowns.buttons[0] as? NSPopUpButton)
+        #expect(truncated.itemArray.contains { $0.isSectionHeader && $0.title == long })
+        let fits = try #require(dropDowns.buttons[1] as? NSPopUpButton)
+        #expect(!fits.itemArray.contains { $0.isSectionHeader })
+#else
+        #expect((dropDowns.buttons[0] as? UIButton)?.menu?.title == long)
+        #expect((dropDowns.buttons[1] as? UIButton)?.menu?.title == "")
+#endif
     }
 
     /// A wide card stacks its lines when they're made larger, as its key column scales with them, and sets them side by
@@ -395,5 +418,17 @@ import UIKit
 #if canImport(AppKit)
         #expect(card.textContainerInset == NSSize(width: CardTextView.defaultMargin / 2, height: CardTextView.defaultMargin / 2))
 #endif
+    }
+
+    /// A card that stacks its key and value lines does whatever its width, and sets them side by side again when it doesn't.
+    @Test func aCardCanStackWhateverItsWidth() {
+        let card = card([("state", "new")], width: 600)
+        #expect(!isStacked("state", in: card))
+        card.stacksKeyValues = true
+        layOut(card)
+        #expect(isStacked("state", in: card))
+        card.stacksKeyValues = false
+        layOut(card)
+        #expect(!isStacked("state", in: card))
     }
 }
