@@ -657,7 +657,7 @@ open class CardTextView: ILTextView {
             shown = made
             return made
         }
-        if let truncation = keyTruncation(key, width: (columnEdges(box.columns).first ?? 0) - Self.keyPadding) {
+        if let truncation = keyTruncation(key, width: keyWidth(box) - Self.keyPadding) {
             let hidden = String(repeating: "\u{200B}", count: truncation.length - 1) // zero width, one for each
             showing().replaceCharacters(in: NSRange(location: key.location - range.location + truncation.location, length: truncation.length),
                                         with: "…" + hidden)
@@ -670,6 +670,13 @@ open class CardTextView: ILTextView {
         return shown.map { NSTextParagraph(attributedString: $0) }
     }
 
+    /// @returns the width a key of a line in the
+    /// @param box of its columns has: its column's beside its value, or the card's text's when it's stacked, on a line
+    /// of its own
+    private func keyWidth(_ box: CardColumnsBox) -> CGFloat {
+        box.form == .stacked ? textWidth : columnEdges(box.columns).first ?? 0
+    }
+
     /// @returns whether the card shows the key of the `.keyValue` line at the
     /// @param location provided truncated, wider than its column
     public func isKeyTruncated(at location: Int) -> Bool {
@@ -678,7 +685,7 @@ open class CardTextView: ILTextView {
         guard let style = storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle,
               let box = columnStyles.object(forKey: style), box.layout == .keyValue,
               let key = keyRange(in: line) else { return false }
-        return keyTruncation(key, width: (columnEdges(box.columns).first ?? 0) - Self.keyPadding) != nil
+        return keyTruncation(key, width: keyWidth(box) - Self.keyPadding) != nil
     }
 
     /// @returns the middle of the

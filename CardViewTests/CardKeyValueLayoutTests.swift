@@ -162,17 +162,26 @@ import UIKit
     }
 #endif
 
-    /// A key wider than its column is shown truncated in the middle, beside its value or stacked, and the text keeps it.
+    /// A key wider than its column is shown truncated in the middle beside its value, and the text keeps it.
     @Test func aKeyWiderThanItsColumnIsTruncated() throws {
         let long = "a key much too long for its column"
-        for width: CGFloat in [400, 200] {
-            let card = card([(long, "value")], width: width)
-            let text = card.storage.string
-            let shown = try #require(shown(long, in: card))
-            #expect(shown.contains("…"))
-            #expect((shown as NSString).length == (text as NSString).length)
-            #expect(card.storage.string == text)
-        }
+        let card = card([(long, "value")], width: 400)
+        let text = card.storage.string
+        let shown = try #require(shown(long, in: card))
+        #expect(shown.contains("…"))
+        #expect((shown as NSString).length == (text as NSString).length)
+        #expect(card.storage.string == text)
+    }
+
+    /// Stacked, a key has the card's width, on its own line, so it's truncated only when it's wider than the card.
+    @Test func aStackedKeyHasTheCardsWidth() throws {
+        let long = "a key much too long for its column"
+        let card = card([(long, "value")], width: 280)
+        let shown = try #require(shown(long, in: card)) // stacked
+        #expect(!shown.contains("…"))
+        #expect(!card.isKeyTruncated(at: location(of: "value", in: card)))
+        let longer = self.card([(String(repeating: long + " ", count: 4), "value")], width: 280)
+        #expect(longer.isKeyTruncated(at: location(of: "value", in: longer)))
     }
 
     /// A key that fits is shown as it is, beside its value.
