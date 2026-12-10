@@ -191,7 +191,7 @@ import UIKit
         #expect(!card.isKeyTruncated(at: location(of: "new", in: card)))
     }
 
-    /// A truncated key's drop-down shows the whole key at the top of its menu, and one that fits doesn't.
+    /// A drop-down shows its whole key at the top of its menu, which covers the card's line, truncated or not.
     @Test func aTruncatedKeysMenuHasItsKey() throws {
         let long = "a key much too long for its column"
         let card = card([(long, "value"), ("state", "new")], width: 400)
@@ -206,10 +206,10 @@ import UIKit
         let truncated = try #require(dropDowns.buttons[0] as? NSPopUpButton)
         #expect(truncated.itemArray.contains { $0.isSectionHeader && $0.title == long })
         let fits = try #require(dropDowns.buttons[1] as? NSPopUpButton)
-        #expect(!fits.itemArray.contains { $0.isSectionHeader })
+        #expect(fits.itemArray.contains { $0.isSectionHeader && $0.title == "state" }) // always, the menu covers it
 #else
         #expect((dropDowns.buttons[0] as? UIButton)?.menu?.title == long)
-        #expect((dropDowns.buttons[1] as? UIButton)?.menu?.title == "")
+        #expect((dropDowns.buttons[1] as? UIButton)?.menu?.title == "state")
 #endif
     }
 

@@ -60,8 +60,7 @@ public final class CardDropDowns {
         public let primary: (@MainActor () -> Void)?
         /// the button's tooltip
         public let help: String?
-        /// the whole key of the value, shown at the top of the menu when the card shows its key truncated, see
-        /// `CardTextView.isKeyTruncated(at:)`, or nil
+        /// the whole key of the value, shown at the top of the menu, which covers the card's line, or nil
         public let title: String?
         public let choose: @MainActor (String) -> Void
 
@@ -193,10 +192,9 @@ public final class CardDropDowns {
     }
 
     /// @returns the
-    /// @param item's title, its whole key, to show at the top of its menu, when the card shows its key truncated
+    /// @param item's title, its whole key, to show at the top of its menu, which covers its line, key and all
     private func shownTitle(of item: Item) -> String? {
-        guard let title = item.title, card?.isKeyTruncated(at: item.location) == true else { return nil }
-        return title
+        item.title
     }
 
     private func observeFrame(of card: CardTextView) {

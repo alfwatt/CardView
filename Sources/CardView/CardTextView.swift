@@ -382,7 +382,44 @@ open class CardTextView: ILTextView {
         }
         guard !fittingKeys, let edited = note.object as? NSTextStorage, edited === textStorage, edited.editedMask.contains(.editedCharacters) else { return }
         setKeysNeedFitting()
+#if canImport(UIKit) && !os(tvOS)
+        if isFirstResponder { keepInsertionPointVisible() }
+#endif
     }
+
+#if canImport(UIKit) && !os(tvOS)
+    /// set while the insertion point's waiting to be scrolled to, once for many edits
+    private var keepsInsertionPointVisible = false
+
+    /// once the edit's laid out, on the next turn of the main queue, scroll the view the card's in, a card that doesn't
+    /// scroll itself, so the insertion point's in it, after the card's lines have been stacked or restyled, its height
+    /// measured again, or the keyboard's bar has come or gone
+    private func keepInsertionPointVisible() {
+        guard !isScrollEnabled, !keepsInsertionPointVisible else { return }
+        keepsInsertionPointVisible = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            keepsInsertionPointVisible = false
+            guard isFirstResponder, let end = selectedTextRange?.end else { return }
+            var scroller = superview
+            while let view = scroller, !(view is UIScrollView && (view as! UIScrollView).isScrollEnabled) {
+                scroller = view.superview
+            }
+            guard let scrollView = scroller as? UIScrollView else { return }
+            layoutIfNeeded()
+            let caret = caretRect(for: end).insetBy(dx: 0, dy: -font(at: end).lineHeight / 2)
+            scrollView.scrollRectToVisible(convert(caret, to: scrollView), animated: false)
+        }
+    }
+
+    /// the font at the
+    /// @param position provided, or the body text's, for the room around the insertion point
+    private func font(at position: UITextPosition) -> UIFont {
+        let location = offset(from: beginningOfDocument, to: position)
+        let at = min(max(location - 1, 0), max(storage.length - 1, 0))
+        return (storage.length > 0 ? storage.attribute(.font, at: at, effectiveRange: nil) as? UIFont : nil) ?? .cardFont(size: fontSize)
+    }
+#endif
 
     private func setKeysNeedFitting() {
         keysNeedFitting = true
@@ -1004,15 +1041,20 @@ open class CardTextView: ILTextView {
     }
 
     /// the text container as wide as the card's text, `textWidth`, with its padding, which may be wider than the card
+    /// while it's clipped, narrower than its minimum; otherwise the container tracks the card's width, as a text view's
+    /// does, which an iOS text view that doesn't scroll sizes itself and finds its insertion point by
     private func fitTextContainer() {
 #if canImport(AppKit)
         guard let container = textContainer else { return }
 #else
         let container = textContainer
 #endif
+        let isClipped = minimumTextWidth > frame.width - textInsets
+        if container.widthTracksTextView != !isClipped {
+            container.widthTracksTextView = !isClipped
+        }
         let width = textWidth + container.lineFragmentPadding * 2
-        container.widthTracksTextView = false
-        if container.size.width != width {
+        if isClipped, container.size.width != width {
             container.size = CGSize(width: width, height: container.size.height)
         }
     }
