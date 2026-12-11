@@ -500,10 +500,11 @@ open class CardTextView: ILTextView {
         }
     }
 
-    /// @returns the x, in the text container, of a control `width` wide, `spacing` from its value, on the `.keyValue` line
-    /// at the
-    /// @param location provided, and whether the card's lines are stacked: at the leading edge when they are, otherwise
-    /// centred in the gap after its key, with equal room either side of it; or nil when it isn't such a line
+    /// @returns the x, in the text container, of a control on the `.keyValue` line at the
+    /// @param location provided, the control
+    /// @param width wide and
+    /// @param spacing from its value, and whether the card's lines are stacked: at the leading edge when they are,
+    /// otherwise centred in the gap after its key, with equal room either side of it; or nil when it isn't such a line
     public func keyValueControlX(at location: Int, width: CGFloat, spacing: CGFloat) -> (x: CGFloat, stacked: Bool)? {
         guard storage.length > 0 else { return nil }
         let at = min(max(location, 0), storage.length - 1)
@@ -650,12 +651,13 @@ open class CardTextView: ILTextView {
         let indented: Bool
     }
 
-    /// a paragraph style for a `.keyValue` line stacked: the key on its line from the card's leading edge, the value on the
-    /// next, when it's
-    /// @param indented after the room for its control, from the leading edge, otherwise from the leading edge, then when it's
-    /// @param spaced half an empty line. A line with columns after its value's, e.g. a count then its value, starts the next line
-    /// with the count, its later columns at their places from the key's edge. A line
-    /// @param keyless, with an empty key, has no key's line, e.g. another of the values of the key on the line above
+    /// a paragraph style for a `.keyValue` line in the
+    /// @param columns provided, stacked: the key on its line from the card's leading edge and the value on the next, a
+    /// line with columns after its value's, e.g. a count then its value, starting the next line with the count, its later
+    /// columns at their places from the key's edge; then when it's
+    /// @param spaced half an empty line before the next key. A line
+    /// @param keyless, with an empty key, has no key's line, e.g. another of the values of the key on the line above. A value
+    /// @param indented has the room for its control before it, otherwise it's from the leading edge
     private func stackedStyle(_ columns: [CardColumn], spaced: Bool = true, keyless: Bool = false, indented: Bool = false) -> NSParagraphStyle {
         let edges = columnEdges(columns)
         let key = edges.first ?? 0
